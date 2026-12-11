@@ -55,8 +55,15 @@ def mesh_data(path, surface_count, train_count, validation_count, test_count, se
     return points, normals, sdf, train_q, val_q, test_q
 
 
+def balance_penalty(weights):
+    """Squared coefficient of variation of mean expert usage; 0 when uniform."""
+    usage = weights.mean(0)
+    return usage.numel() * usage.square().sum() - 1
+
+
 def train_variant(name, model, prediction_fn, train_q, train_y, val_q, val_y,
-                  steps, batch_size, lr, eikonal_weight, eval_interval, seed):
+                  steps, batch_size, lr, eikonal_weight, eval_interval, seed,
+                  balance_fn=None, balance_weight=0.0):
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
     if not parameters:
         with torch.no_grad():
@@ -82,6 +89,8 @@ def train_variant(name, model, prediction_fn, train_q, train_y, val_q, val_y,
         else:
             eikonal = sdf_loss.new_zeros(())
         loss = sdf_loss + eikonal_weight * eikonal
+        if balance_fn is not None and balance_weight:
+            loss = loss + balance_weight * balance_penalty(balance_fn(queries.detach()))
         loss.backward()
         optimizer.step()
         if step % eval_interval == 0 or step == 1 or step == steps:
@@ -225,10 +234,17 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
                     learnable_modulation=True,
                 )
             elif name == "anchor_kernel":
-                anchor_ids = torch.randperm(
-                    len(points), generator=torch.Generator().manual_seed(args.seed + 2000)
-                )[:args.anchor_count]
-                router = AnchorKernelRouter(points[anchor_ids.to(points.device)],
+                anchor_generator = torch.Generator().manual_seed(args.seed + 2000)
+                if args.anchor_init == "experts":
+                    # Seed anchors on the expert locations; top up with surface points.
+                    extra = max(args.anchor_count - len(expert_points), 0)
+                    extra_ids = torch.randperm(len(points), generator=anchor_generator)[:extra]
+                    anchors = torch.cat([expert_points[:args.anchor_count],
+                                         points[extra_ids.to(points.device)]])
+                else:
+                    anchor_ids = torch.randperm(len(points), generator=anchor_generator)
+                    anchors = points[anchor_ids[:args.anchor_count].to(points.device)]
+                router = AnchorKernelRouter(anchors,
                                             initial_locality=args.anchor_locality)
             elif name == "top_m_learned":
                 router = TopKRouter(LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
@@ -253,6 +269,9 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
             args.learning_rate if name == "global_mlp" else args.router_learning_rate,
             args.eikonal_weight,
             args.eval_interval, args.seed,
+            balance_fn=(lambda q, m=model: m.router(q, expert_points))
+            if name in args.balance_methods else None,
+            balance_weight=args.balance_weight,
         )
         for item in curve:
             curve_rows.append({"dataset": dataset_name, "seed": args.seed,
@@ -329,6 +348,10 @@ def main():
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--modulation-strength", type=float, default=1.0)
     parser.add_argument("--anchor-count", type=int, default=256)
+    parser.add_argument("--anchor-init", choices=["surface", "experts"], default="surface")
+    parser.add_argument("--balance-weight", type=float, default=0.1,
+                        help="weight of the expert-usage load-balancing penalty")
+    parser.add_argument("--balance-methods", nargs="*", default=["anchor_kernel"])
     parser.add_argument("--anchor-locality", type=float, default=50.0)
     parser.add_argument("--cell-size", type=float, default=0.15)
     parser.add_argument("--timing-repeats", type=int, default=5)
