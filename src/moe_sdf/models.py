@@ -397,3 +397,107 @@ class SeparableLinearAttentionSDF(nn.Module):
         numerator = ((query_features @ self.cached_key_value) * basis).sum(-1, keepdim=True)
         denominator = query_features @ self.cached_key_sum
         return numerator / denominator.clamp_min(torch.finfo(denominator.dtype).tiny).unsqueeze(-1)
+
+
+class AnchorKernelRouter(Router):
+    """Trainable positive low-rank attention kernel with learned spatial anchors.
+
+    The unnormalized weight of expert ``j`` for query ``x`` is
+
+        k(x, p_j) = sum_r exp(-beta_r ||x-c_r||^2 + a_r(x))
+                        * exp(-beta_r ||p_j-c_r||^2 + b_r(p_j)),
+
+    with learnable anchors ``c_r``, positive locality ``beta_r`` and small MLPs
+    ``a`` and ``b``. Each factor is positive, so the router is a valid attention
+    and factorizes exactly as ``phi_q(x)^T phi_k(p_j)``. ``AnchorKernelLinearSDF``
+    uses this to evaluate the same model in time independent of ``K``.
+    """
+    def __init__(self, anchors: Tensor, hidden_dim: int = 64,
+                 initial_locality: float = 50.0):
+        super().__init__()
+        if anchors.ndim != 2 or anchors.shape[1] != 3 or len(anchors) == 0:
+            raise ValueError("anchors must have shape [R, 3] with R > 0")
+        if initial_locality <= 0:
+            raise ValueError("initial_locality must be positive")
+        rank = anchors.shape[0]
+        self.rank = rank
+        self.anchors = nn.Parameter(anchors.detach().clone().float())
+        self.log_locality = nn.Parameter(torch.full((rank,), math.log(initial_locality)))
+        self.query_mlp = nn.Sequential(nn.Linear(3, hidden_dim), nn.SiLU(),
+                                       nn.Linear(hidden_dim, rank))
+        self.key_mlp = nn.Sequential(nn.Linear(3, hidden_dim), nn.SiLU(),
+                                     nn.Linear(hidden_dim, rank))
+
+    def _logits(self, coordinates: Tensor, mlp: nn.Module) -> Tensor:
+        locality = self.log_locality.exp()
+        return -locality * torch.cdist(coordinates, self.anchors).square() + mlp(coordinates)
+
+    def query_logits(self, queries: Tensor) -> Tensor:
+        return self._logits(queries, self.query_mlp)
+
+    def key_logits(self, expert_points: Tensor) -> Tensor:
+        return self._logits(expert_points, self.key_mlp)
+
+    @staticmethod
+    def stable_features(query_logits: Tensor, key_logits: Tensor):
+        """Exact rescaling: per-anchor key offsets move into the query factor."""
+        key_offset = key_logits.amax(0)                        # [R]
+        key_features = torch.exp(key_logits - key_offset)      # [K, R], max 1 per anchor
+        shifted = query_logits + key_offset
+        query_features = torch.exp(shifted - shifted.amax(-1, keepdim=True))
+        return query_features, key_features, key_offset
+
+    def forward(self, queries: Tensor, expert_points: Tensor) -> Tensor:
+        if queries.ndim != 2 or queries.shape[1] != 3:
+            raise ValueError("queries must have shape [B, 3]")
+        if expert_points.ndim != 2 or expert_points.shape[1] != 3:
+            raise ValueError("expert_points must have shape [K, 3]")
+        query_features, key_features, _ = self.stable_features(
+            self.query_logits(queries), self.key_logits(expert_points))
+        weights = query_features @ key_features.T
+        tiny = torch.finfo(weights.dtype).tiny
+        return weights / weights.sum(-1, keepdim=True).clamp_min(tiny)
+
+
+class AnchorKernelLinearSDF(nn.Module):
+    """Exact K-independent inference for ``AnchorKernelRouter`` + tangent planes.
+
+    ``build_cache`` costs ``O(K R)`` once; each query then costs ``O(R)``
+    (anchor distances, query MLP and an ``R x 4`` product), independent of ``K``.
+    Rebuild the cache whenever router parameters or experts change.
+    """
+    def __init__(self, router: AnchorKernelRouter):
+        super().__init__()
+        self.router = router
+        self.register_buffer("cached_key_offset", torch.empty(0), persistent=False)
+        self.register_buffer("cached_key_sum", torch.empty(0), persistent=False)
+        self.register_buffer("cached_key_value", torch.empty(0), persistent=False)
+        self.cache_ready = False
+
+    def build_cache(self, expert_points: Tensor, expert_normals: Tensor) -> None:
+        if expert_points.ndim != 2 or expert_points.shape[1] != 3:
+            raise ValueError("expert_points must have shape [K, 3]")
+        if expert_normals.shape != expert_points.shape:
+            raise ValueError("expert_normals must have shape [K, 3]")
+        key_logits = self.router.key_logits(expert_points)
+        key_offset = key_logits.amax(0)
+        key_features = torch.exp(key_logits - key_offset)
+        basis_coefficients = torch.cat(
+            [expert_normals, -(expert_normals * expert_points).sum(-1, keepdim=True)], dim=-1
+        )
+        self.cached_key_offset = key_offset
+        self.cached_key_sum = key_features.sum(0)
+        self.cached_key_value = key_features.T @ basis_coefficients
+        self.cache_ready = True
+
+    def forward(self, queries: Tensor) -> Tensor:
+        if not self.cache_ready:
+            raise RuntimeError("call build_cache before linear-attention inference")
+        if queries.ndim != 2 or queries.shape[1] != 3:
+            raise ValueError("queries must have shape [B, 3]")
+        shifted = self.router.query_logits(queries) + self.cached_key_offset
+        query_features = torch.exp(shifted - shifted.amax(-1, keepdim=True))
+        basis = torch.cat([queries, torch.ones_like(queries[:, :1])], dim=-1)
+        numerator = ((query_features @ self.cached_key_value) * basis).sum(-1, keepdim=True)
+        denominator = (query_features @ self.cached_key_sum).unsqueeze(-1)
+        return numerator / denominator.clamp_min(torch.finfo(denominator.dtype).tiny)

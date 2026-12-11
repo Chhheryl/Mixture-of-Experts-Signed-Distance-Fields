@@ -23,6 +23,8 @@ from moe_sdf.models import (
     RetrievedRouter,
     SDFMLP,
     SeparableLinearAttentionSDF,
+    AnchorKernelLinearSDF,
+    AnchorKernelRouter,
     SpatialCellRetriever,
     TangentPlaneExperts,
     TopKRouter,
@@ -222,6 +224,12 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
                     modulation_strength=args.modulation_strength,
                     learnable_modulation=True,
                 )
+            elif name == "anchor_kernel":
+                anchor_ids = torch.randperm(
+                    len(points), generator=torch.Generator().manual_seed(args.seed + 2000)
+                )[:args.anchor_count]
+                router = AnchorKernelRouter(points[anchor_ids.to(points.device)],
+                                            initial_locality=args.anchor_locality)
             elif name == "top_m_learned":
                 router = TopKRouter(LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
                                     min(args.top_m, len(expert_points)))
@@ -257,9 +265,13 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
         if torch.device(args.device).type == "cuda":
             rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
 
-        if name == "learned":
-            learned_router = model.router
-            linear = SeparableLinearAttentionSDF(learned_router).to(args.device).eval()
+        if name in ("learned", "anchor_kernel"):
+            if name == "learned":
+                # Post-hoc elu+1 approximation of a trained softmax router.
+                linear = SeparableLinearAttentionSDF(model.router).to(args.device).eval()
+            else:
+                # Exact cached evaluation of the kernel the router was trained with.
+                linear = AnchorKernelLinearSDF(model.router).to(args.device).eval()
             cache_start = perf_counter()
             with torch.no_grad():
                 linear.build_cache(expert_points, expert_normals)
@@ -275,6 +287,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
                               timing_warmup=args.timing_warmup)
             linear_rows.append({
                 "dataset": dataset_name, "seed": args.seed,
+                "method": f"{name}_linear_cache",
                 "mae": record.mae, "rmse": record.rmse,
                 "eikonal_error": record.eikonal_error,
                 "latency_ms": record.latency_ms,
@@ -291,7 +304,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("results/trained_router_comparison.csv"))
     parser.add_argument("--experiment-name", default="router_comparison")
     parser.add_argument("--methods", nargs="+", default=[
-        "global_mlp", "uniform", "distance", "learned", "distance_modulated",
+        "global_mlp", "uniform", "distance", "learned", "distance_modulated", "anchor_kernel",
         "top_m_learned", "kdtree_learned", "spatial_cells_learned",
     ])
     parser.add_argument("--linear-output", type=Path,
@@ -315,6 +328,8 @@ def main():
     parser.add_argument("--feature-dim", type=int, default=32)
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--modulation-strength", type=float, default=1.0)
+    parser.add_argument("--anchor-count", type=int, default=256)
+    parser.add_argument("--anchor-locality", type=float, default=50.0)
     parser.add_argument("--cell-size", type=float, default=0.15)
     parser.add_argument("--timing-repeats", type=int, default=5)
     parser.add_argument("--timing-warmup", type=int, default=5)

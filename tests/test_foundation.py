@@ -295,3 +295,23 @@ def test_shared_evaluator():
     assert math.isclose(record.mae, 0., abs_tol=1e-8)
     assert record.parameter_count == 0
 
+
+
+def test_anchor_kernel_linear_cache_matches_dense_router():
+    from moe_sdf.models import AnchorKernelLinearSDF, AnchorKernelRouter
+    torch.manual_seed(0)
+    points, normals = sphere_surface(40)
+    router = AnchorKernelRouter(points[:8], hidden_dim=16, initial_locality=20.0)
+    queries = torch.randn(9, 3, requires_grad=True)
+    weights = router(queries.detach(), points)
+    assert weights.shape == (9, 40)
+    assert torch.all(weights >= 0)
+    assert torch.allclose(weights.sum(-1), torch.ones(9), atol=1e-5)
+    dense = MixtureSDF(TangentPlaneExperts(), router)(queries.detach(), points, normals)
+    linear = AnchorKernelLinearSDF(router)
+    linear.build_cache(points, normals)
+    cached = linear(queries)
+    assert cached.shape == (9, 1)
+    assert torch.allclose(cached.detach(), dense, atol=1e-5)
+    cached.square().mean().backward()
+    assert queries.grad is not None and torch.isfinite(queries.grad).all()
