@@ -1,0 +1,6 @@
+dataset,seed,method,step,train_loss,validation_mae
+analytic_sphere,0,distance_modulated,1,0.47830700874328613,0.4706433415412903
+analytic_sphere,0,distance_modulated,25,0.4687049686908722,0.4695895314216614
+analytic_sphere,0,distance_modulated,50,0.4673822224140167,0.4685027599334717
+analytic_sphere,0,distance_modulated,75,0.4783147871494293,0.4674321413040161
+analytic_sphere,0,distance_modulated,100,0.48409003019332886,0.46635907888412476

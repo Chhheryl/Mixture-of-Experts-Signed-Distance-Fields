@@ -1,0 +1,2 @@
+dataset,seed,method,training_seconds,peak_cuda_memory_bytes,attention_entropy,utilization_min,utilization_max,dead_expert_fraction,retrieval_fallback_fraction,mae,rmse,eikonal_error,latency_ms,parameter_count,latency_median_ms,latency_p95_ms,run_config
+analytic_sphere,0,learned,0.03262583294417709,,2.077422857284546,0.12015168368816376,0.13177594542503357,0.0,,0.8455466032028198,0.8977735042572021,0.513688325881958,0.06987492088228464,256,0.06987492088228464,0.06987492088228464,results/run_configs/analytic_sphere_metadata_check_seed_0.json

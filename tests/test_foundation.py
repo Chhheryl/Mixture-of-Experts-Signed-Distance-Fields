@@ -4,7 +4,21 @@ import torch
 from moe_sdf.contracts import SDFBatch
 from moe_sdf.data import PipelineConfig, build_batch, sample_queries
 from moe_sdf.evaluation import evaluate
-from moe_sdf.models import DistanceRouter, MixtureSDF, SDFMLP, TangentPlaneExperts, aggregate_experts
+from moe_sdf.models import (
+    DistanceModulatedRouter,
+    DistanceRouter,
+    KDTreeRetriever,
+    LearnedRouter,
+    MixtureSDF,
+    SDFMLP,
+    SpatialCellRetriever,
+    TangentPlaneExperts,
+    TopKRouter,
+    UniformRouter,
+    RetrievedRouter,
+    SeparableLinearAttentionSDF,
+    aggregate_experts,
+)
 from moe_sdf.training import sdf_eikonal_loss
 
 
@@ -55,10 +69,214 @@ def test_router_expert_aggregator_contracts():
     assert aggregate_experts(values, weights).shape == (7, 1)
 
 
+def test_uniform_router_contract():
+    weights = UniformRouter()(torch.randn(4, 3), torch.randn(6, 3))
+    assert weights.shape == (4, 6)
+    assert torch.allclose(weights, torch.full((4, 6), 1 / 6))
+    assert torch.allclose(weights.sum(-1), torch.ones(4))
+
+
+@pytest.mark.parametrize("learnable_modulation", [False, True])
+def test_distance_modulated_router_contract_and_gradients(learnable_modulation):
+    router = DistanceModulatedRouter(
+        feature_dim=8, modulation_strength=0.4,
+        learnable_modulation=learnable_modulation,
+    )
+    queries, expert_points = torch.randn(5, 3), torch.randn(9, 3)
+    weights = router(queries, expert_points)
+
+    assert weights.shape == (5, 9)
+    assert torch.isfinite(weights).all()
+    assert torch.allclose(weights.sum(-1), torch.ones(5))
+    (weights * torch.randn_like(weights)).sum().backward()
+    assert router.query_projection.weight.grad is not None
+    assert router.key_projection.weight.grad is not None
+    if learnable_modulation:
+        assert router.raw_modulation_strength.grad is not None
+
+
+@pytest.mark.parametrize("top_m", [4, 8, 16, 32, 64])
+def test_topk_router_sparsity_and_normalization(top_m):
+    router = TopKRouter(DistanceRouter(), top_m=top_m)
+    weights = router(torch.randn(3, 3), torch.randn(64, 3))
+    assert weights.shape == (3, 64)
+    assert torch.allclose(weights.sum(-1), torch.ones(3))
+    assert torch.all((weights > 0).sum(-1) <= top_m)
+
+
+def test_topk_mixture_matches_selected_dense_reference_and_backpropagates():
+    points, normals = sphere_surface(12)
+    queries = torch.randn(5, 3, requires_grad=True)
+    experts = TangentPlaneExperts()
+    dense_router = DistanceRouter(temperature=0.2)
+    sparse_router = TopKRouter(DistanceRouter(temperature=0.2), top_m=4)
+    model = MixtureSDF(experts, sparse_router)
+
+    dense_weights = dense_router(queries, points)
+    selected_weights, selected_indices = torch.topk(dense_weights, 4, dim=-1)
+    selected_weights = selected_weights / selected_weights.sum(-1, keepdim=True)
+    all_values = experts(queries, points, normals)
+    reference = (all_values.gather(1, selected_indices) * selected_weights).sum(-1, keepdim=True)
+    prediction = model(queries, points, normals)
+
+    assert torch.allclose(prediction, reference)
+    prediction.square().mean().backward()
+    assert queries.grad is not None
+    assert queries.grad.abs().sum() > 0
+
+
+def test_topk_router_rejects_invalid_budget():
+    with pytest.raises(ValueError, match="top_m"):
+        TopKRouter(DistanceRouter(), top_m=0)
+    with pytest.raises(ValueError, match="cannot exceed"):
+        TopKRouter(DistanceRouter(), top_m=3)(torch.randn(2, 3), torch.randn(2, 3))
+
+
+@pytest.mark.parametrize("retriever_kind", ["kdtree", "cells"])
+def test_retrievers_find_exact_nearest_candidates_and_integrate(retriever_kind):
+    points, normals = sphere_surface(40)
+    queries = torch.randn(6, 3)
+    if retriever_kind == "kdtree":
+        retriever = KDTreeRetriever(points)
+    else:
+        retriever = SpatialCellRetriever(points, cell_size=0.25)
+    indices = retriever.retrieve(queries, candidate_count=8)
+    reference = torch.cdist(queries, points).topk(8, largest=False).indices
+    found_distances = torch.cdist(queries, points).gather(1, indices)
+    reference_distances = torch.cdist(queries, points).gather(1, reference)
+    assert torch.allclose(found_distances.sort(dim=-1).values,
+                          reference_distances.sort(dim=-1).values)
+
+    router = RetrievedRouter(DistanceRouter(), retriever, candidate_count=8)
+    model = MixtureSDF(TangentPlaneExperts(), router)
+    prediction = model(queries, points, normals)
+    weights = router(queries, points)
+    assert prediction.shape == (6, 1)
+    assert torch.allclose(weights.sum(-1), torch.ones(6))
+    assert torch.all((weights > 0).sum(-1) <= 8)
+
+
+@pytest.mark.parametrize("retriever_kind", ["kdtree", "cells"])
+def test_retrieved_router_matches_dense_when_all_experts_are_candidates(retriever_kind):
+    points, normals = sphere_surface(16)
+    queries = torch.randn(4, 3)
+    retriever = (KDTreeRetriever(points) if retriever_kind == "kdtree"
+                 else SpatialCellRetriever(points, cell_size=0.2))
+    dense = MixtureSDF(TangentPlaneExperts(), DistanceRouter(0.1))
+    sparse = MixtureSDF(
+        TangentPlaneExperts(), RetrievedRouter(DistanceRouter(0.1), retriever, 16)
+    )
+    assert torch.allclose(dense(queries, points, normals),
+                          sparse(queries, points, normals), atol=1e-6)
+
+
+def test_spatial_cell_bounded_neighborhood_returns_valid_candidates():
+    points, _ = sphere_surface(128)
+    queries = torch.randn(12, 3)
+    retriever = SpatialCellRetriever(points, cell_size=0.3, search_radius=1)
+    indices = retriever.retrieve(queries, candidate_count=8)
+    assert indices.shape == (12, 8)
+    assert torch.all((indices >= 0) & (indices < len(points)))
+
+
+@pytest.mark.parametrize("modulation_strength", [0.0, 0.35])
+def test_separable_linear_attention_cache_and_query_gradients(modulation_strength):
+    points, normals = sphere_surface(32)
+    queries = torch.randn(7, 3, requires_grad=True)
+    router = LearnedRouter(feature_dim=12, temperature=0.8)
+    exact_model = MixtureSDF(TangentPlaneExperts(), router)
+    linear_model = SeparableLinearAttentionSDF(
+        router, modulation_strength=modulation_strength
+    )
+    linear_model.build_cache(points, normals)
+
+    approximate = linear_model(queries)
+    assert approximate.shape == (7, 1)
+    assert torch.isfinite(approximate).all()
+    (approximate.square().mean()).backward()
+    assert queries.grad is not None
+    assert router.query_projection.weight.grad is not None
+
+    if modulation_strength:
+        exact_router = DistanceModulatedRouter(
+            feature_dim=12, temperature=0.8,
+            modulation_strength=modulation_strength,
+        )
+        exact_router.load_state_dict(router.state_dict(), strict=False)
+    else:
+        exact_router = router
+    exact_output = MixtureSDF(TangentPlaneExperts(), exact_router)(
+        queries.detach(), points, normals
+    )
+    error = (approximate.detach() - exact_output).abs()
+    assert torch.isfinite(error).all()
+    if modulation_strength:
+        q = router.query_projection(queries.detach())
+        k = router.key_projection(points)
+        direct = q @ k.T / (router.feature_dim**0.5 * router.temperature)
+        direct = direct - modulation_strength * torch.cdist(queries.detach(), points).square()
+        alpha = (router.feature_dim**0.5 * router.temperature) ** -0.5
+        q_aug = torch.cat([
+            alpha * q, (2 * modulation_strength) ** 0.5 * queries.detach(),
+            torch.ones(queries.shape[0], 1),
+        ], dim=-1)
+        k_aug = torch.cat([
+            alpha * k, (2 * modulation_strength) ** 0.5 * points,
+            -modulation_strength * points.square().sum(-1, keepdim=True),
+        ], dim=-1)
+        augmented = q_aug @ k_aug.T
+        # The omitted -lambda*||x||^2 term is constant across experts per query.
+        assert torch.allclose(
+            torch.softmax(direct, -1), torch.softmax(augmented, -1), atol=1e-6
+        )
+
+
+def test_learned_router_weights_and_projection_gradients():
+    router = LearnedRouter(feature_dim=8, temperature=0.7)
+    queries = torch.randn(5, 3)
+    expert_points = torch.randn(9, 3)
+
+    weights = router(queries, expert_points)
+
+    assert weights.shape == (5, 9)
+    assert torch.isfinite(weights).all()
+    assert torch.allclose(weights.sum(dim=-1), torch.ones(5))
+    (weights * torch.randn_like(weights)).sum().backward()
+    assert router.query_projection.weight.grad is not None
+    assert router.key_projection.weight.grad is not None
+
+
+@pytest.mark.parametrize(
+    ("queries", "expert_points"),
+    [
+        (torch.randn(5, 2), torch.randn(9, 3)),
+        (torch.randn(5, 3), torch.randn(9, 4)),
+        (torch.randn(5, 3, 1), torch.randn(9, 3)),
+        (torch.randn(5, 3), torch.randn(9, 3, 1)),
+    ],
+)
+def test_learned_router_rejects_invalid_input_shapes(queries, expert_points):
+    with pytest.raises(ValueError):
+        LearnedRouter()(queries, expert_points)
+
+
 def test_mixture_is_swappable():
     points, normals = sphere_surface(10)
     model = MixtureSDF(TangentPlaneExperts(), DistanceRouter())
     assert model(torch.randn(5, 3), points, normals).shape == (5, 1)
+
+
+def test_learned_router_mixture_shape_and_gradients():
+    points, normals = sphere_surface(10)
+    model = MixtureSDF(TangentPlaneExperts(), LearnedRouter(feature_dim=8))
+    queries = torch.randn(5, 3)
+
+    predictions = model(queries, points, normals)
+
+    assert predictions.shape == (5, 1)
+    predictions.square().mean().backward()
+    assert model.router.query_projection.weight.grad is not None
+    assert model.router.key_projection.weight.grad is not None
 
 
 def test_analytic_sphere_eikonal():

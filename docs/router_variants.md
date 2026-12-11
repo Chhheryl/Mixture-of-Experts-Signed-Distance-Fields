@@ -1,0 +1,131 @@
+# Router variants
+
+All routers implement `Router.forward(queries, expert_points)`:
+
+- `queries`: query coordinates with shape `[B, 3]`.
+- `expert_points`: expert coordinates with shape `[K, 3]`.
+- Return value: dense weights with shape `[B, K]`; every row sums to one over the `K` experts.
+
+The weights combine with expert predictions `[B, K]` through `aggregate_experts` to produce an SDF prediction `[B, 1]`.
+
+## TopKRouter sparse wrapper
+
+`TopKRouter(base_router, top_m)` wraps any dense router. It selects the `m` largest weights, renormalizes them to sum to one, and sets all other entries to zero. Its ordinary `forward` still returns dense `[B, K]` weights, preserving the existing router contract. `route_selected` returns compact `[B, m]` expert indices and weights.
+
+The routing work is still dense: the base router scores all `K` experts, so top-`m` does not remove the `O(K)` scoring cost. `MixtureSDF` uses the compact route to evaluate only selected experts when the expert bank provides `forward_selected`. `TangentPlaneExperts` implements this path; other expert banks currently use the dense fallback. This can reduce expert evaluation work, but does not by itself reduce candidate retrieval or routing cost.
+
+The proposed values of `top_m` are `4`, `8`, `16`, `32`, and `64`; `top_m` must be positive and no larger than `K`.
+
+## KD-tree and spatial-cell retrieval
+
+`KDTreeRetriever` and `SpatialCellRetriever` retrieve candidate expert indices before routing. Both are built once from the expert locations, then queried for each batch. They can be paired with `RetrievedRouter(base_router, retriever, candidate_count)`. That router scores only the retrieved candidates, normalizes their weights, and scatters them into the dense `[B, K]` contract. `MixtureSDF` consumes the compact indices and evaluates only those experts when supported.
+
+- `KDTreeRetriever(expert_points)` uses SciPy's CPU `cKDTree` to retrieve exact nearest candidates. Retrieval transfers query coordinates to CPU, so end-to-end latency must include that overhead.
+- `SpatialCellRetriever(expert_points, cell_size)` bins expert coordinates into a uniform grid. By default it visits occupied cells by their lower-bound distance and returns exact nearest candidates. Setting `search_radius` limits lookup to a local cell neighborhood for faster approximate retrieval; if that neighborhood has too few experts, it falls back to exact search. The `cell_size` and radius trade index size and retrieval work against candidate locality.
+
+The exact mode returns the nearest `candidate_count` experts. Fixed-radius mode returns the nearest candidates within its neighborhood and may differ from global nearest neighbors. Both modes use an index built from fixed expert locations; rebuild it if locations change. Unlike top-`m` over dense scores, candidate retrieval can avoid scoring all `K` experts; its index construction and query overhead must be measured separately from expert evaluation.
+
+## SeparableLinearAttentionSDF
+
+This inference model approximates softmax attention with a positive feature map, `phi(z) = elu(z) + 1`, and caches expert-side sufficient statistics. It currently supports the tangent-plane expert bank. The geometric expert value is separable:
+
+\[
+n_j^\top(x-p_j) = u(x)^\top b_j,
+\qquad u(x)=[x,1],\quad b_j=[n_j,-n_j^\top p_j].
+\]
+
+With query/key features `q` and `k`, the approximate attention kernel is
+`exp(q^T k / (sqrt(D) * temperature)) ~= phi(q)^T phi(k)`. Cache
+
+\[
+S=\sum_j \phi(k_j)b_j^\top,\qquad z=\sum_j\phi(k_j),
+\]
+
+then predict
+
+\[
+\hat s(x)=\frac{\phi(q(x))^\top S u(x)}{\phi(q(x))^\top z}.
+\]
+
+The one-time cache build is `O(K r d)` and uses `O(r d + r)` memory, with basis dimension `d=4` for tangent planes and feature-map dimension `r=D` without modulation (`r=D+4` with modulation). Query evaluation is `O(r d)` and independent of `K` for fixed dimensions. For nonnegative distance strength `lambda`, augmented query/key vectors encode `q^T k / (sqrt(D) temperature) + 2 lambda x^T p - lambda ||p||^2`; the omitted `-lambda ||x||^2` is constant over experts and cancels in softmax normalization.
+
+Call `build_cache(expert_points, expert_normals)` after router training and before inference. Rebuild the cache whenever router parameters or expert context changes. This model returns approximate outputs and is not a replacement for exact attention during training. Compare approximation error against exact attention on frozen activations.
+
+## Reproducible synthetic comparison
+
+Run `python scripts/compare_routers.py` to write `results/router_comparison.csv` and `results/linear_attention_comparison.csv` for `K = 16, 32, 64, 128, 256, 512`. The script uses fixed-seed synthetic sphere points, radial normals, and query points; it reports deviation from dense distance routing, retrieval and index-build time, end-to-end latency, estimated index storage, cache build time, exact/approximate attention latency, and approximation errors. It sweeps candidate counts `m` in 4, 8, 16, 32, and 64 where `m <= K`; feature dimensions 16, 32, and 64; and distance modulation 0 and 0.25 by default. Learned routers are randomly initialized and frozen; this is a routing/systems diagnostic, not a trained-model accuracy result or a ShapeNet/Thingi10K evaluation. Spatial-cell index storage is estimated from Python object sizes; KD-tree storage uses an approximate node-size estimate. Use `--device`, `--batch-size`, `--repeats`, `--ks`, `--feature-dims`, and `--output-dir` to configure runs.
+
+For trained comparisons, run `python scripts/train_router_comparisons.py`. By default it trains three seeds on analytic spheres and compares the regular SDF MLP with uniform, distance, learned, distance-modulated, top-`m`, KD-tree, and spatial-cell learned routing. It also evaluates the cached linear-attention approximation using the trained learned router. The output CSVs report test MAE/RMSE, Eikonal error, parameter count, training time, timing mean/median/p95, attention entropy, expert utilization, optional CUDA peak memory, validation curves, and linear approximation error. Each seed saves a JSON config containing the settings and SHA-256 hashes of its surface, expert, query splits, and source files; metadata sidecars record software/device details, Git revision, and dirty-worktree state. All variants use the same frozen samples and seeded minibatch schedule. Supply watertight meshes with `--mesh path/to/a.obj path/to/b.obj` to run the same protocol on those inputs. `load_mesh_samples` requires a working Trimesh proximity backend (commonly `rtree`). Mesh runs should use the same explicit mesh list and seeds for comparable results.
+
+## UniformRouter
+
+The uniform router ignores the coordinates and gives every expert equal weight:
+
+\[
+w_{bj} = \frac{1}{K}.
+\]
+
+It is a negative control for measuring the benefit of spatial or learned routing. It has no parameters.
+
+## DistanceRouter
+
+The distance router scores each expert using squared Euclidean distance from the query:
+
+\[
+s_{bj} = -\frac{\lVert x_b-p_j\rVert_2^2}{\tau},
+\qquad
+w_{bj} = \operatorname{softmax}_{j}(s_{bj}).
+\]
+
+`temperature` (`tau`, default `0.1`) controls how concentrated the weights are. Lower temperatures favor the nearest experts more strongly. This is the fixed, nonlearned spatial baseline.
+
+## LearnedRouter
+
+The learned router projects queries and expert coordinates to learned features:
+
+\[
+q_b=f_q(x_b), \qquad k_j=f_k(p_j), \qquad
+s_{bj}=\frac{q_b^\top k_j}{\sqrt D\,\tau}, \qquad
+w_{bj}=\operatorname{softmax}_{j}(s_{bj}).
+\]
+
+The current projections are trainable linear layers from 3D coordinates to `feature_dim` (`D`, default `32`). `temperature` (`tau`, default `1.0`) adjusts the score sharpness. This model tests whether learned query-key compatibility improves routing over fixed distance weighting.
+
+## DistanceModulatedRouter
+
+Distance-modulated attention augments learned attention with an explicit spatial penalty:
+
+\[
+s_{bj}=\frac{q_b^\top k_j}{\sqrt D\,\tau}
+       -\lambda\lVert x_b-p_j\rVert_2^2,
+\qquad
+w_{bj}=\operatorname{softmax}_{j}(s_{bj}).
+\]
+
+It accepts the same `feature_dim` and `temperature` as `LearnedRouter`, plus `modulation_strength` (`lambda`, default `1.0`). By default, `lambda` is fixed. Set `learnable_modulation=True` to learn a nonnegative strength during training. This lets the router learn query-key compatibility while retaining an explicit preference for nearby experts.
+
+## Example
+
+```python
+from moe_sdf.models import (
+    DistanceModulatedRouter,
+    LearnedRouter,
+    KDTreeRetriever,
+    MixtureSDF,
+    RetrievedRouter,
+    SpatialCellRetriever,
+    TangentPlaneExperts,
+    TopKRouter,
+    UniformRouter,
+)
+
+model = MixtureSDF(
+    TangentPlaneExperts(),
+    RetrievedRouter(
+        DistanceModulatedRouter(feature_dim=32, modulation_strength=0.5),
+        SpatialCellRetriever(expert_points, cell_size=0.1),
+        candidate_count=8,
+    ),
+)
+prediction = model(queries, expert_points, expert_normals)  # [B, 1]
+```

@@ -1,0 +1,367 @@
+"""Train/evaluate router variants on analytic spheres or user-supplied watertight meshes."""
+import argparse
+import csv
+import hashlib
+import json
+import platform
+from pathlib import Path
+import subprocess
+import sys
+from time import perf_counter
+
+import torch
+import torch.nn.functional as F
+
+from moe_sdf.data import load_mesh_samples, sample_queries, select_experts
+from moe_sdf.evaluation import evaluate
+from moe_sdf.models import (
+    DistanceModulatedRouter,
+    DistanceRouter,
+    KDTreeRetriever,
+    LearnedRouter,
+    MixtureSDF,
+    RetrievedRouter,
+    SDFMLP,
+    SeparableLinearAttentionSDF,
+    SpatialCellRetriever,
+    TangentPlaneExperts,
+    TopKRouter,
+    UniformRouter,
+)
+
+
+def sphere_data(surface_count, train_count, validation_count, test_count, seed):
+    generator = torch.Generator().manual_seed(seed)
+    points = F.normalize(torch.randn(surface_count, 3, generator=generator), dim=-1)
+    normals = points.clone()
+
+    def sdf(query):
+        return query.norm(dim=-1) - 1.0
+
+    train_q = sample_queries(points, train_count, generator=generator)
+    val_q = sample_queries(points, validation_count, generator=generator)
+    test_q = sample_queries(points, test_count, generator=generator)
+    return points, normals, sdf, train_q, val_q, test_q
+
+
+def mesh_data(path, surface_count, train_count, validation_count, test_count, seed):
+    points, normals, sdf, metadata = load_mesh_samples(path, surface_count, seed)
+    generator = torch.Generator().manual_seed(seed + 1)
+    train_q = sample_queries(points, train_count, generator=generator)
+    val_q = sample_queries(points, validation_count, generator=generator)
+    test_q = sample_queries(points, test_count, generator=generator)
+    return points, normals, sdf, train_q, val_q, test_q
+
+
+def train_variant(name, model, prediction_fn, train_q, train_y, val_q, val_y,
+                  steps, batch_size, lr, eikonal_weight, eval_interval, seed):
+    parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    if not parameters:
+        with torch.no_grad():
+            val_mae = (prediction_fn(val_q) - val_y).abs().mean().item()
+        return 0.0, [{"step": 0, "train_loss": None, "validation_mae": val_mae}]
+    optimizer = torch.optim.Adam(parameters, lr=lr)
+    batch_generator = torch.Generator(device=train_q.device).manual_seed(seed + 991)
+    model.train()
+    start = perf_counter()
+    curves = []
+    for step in range(1, steps + 1):
+        optimizer.zero_grad(set_to_none=True)
+        ids = torch.randint(len(train_q), (min(batch_size, len(train_q)),),
+                            device=train_q.device, generator=batch_generator)
+        queries = train_q[ids].detach().requires_grad_(eikonal_weight > 0)
+        prediction = prediction_fn(queries)
+        sdf_loss = F.l1_loss(prediction, train_y[ids])
+        if eikonal_weight:
+            gradient = torch.autograd.grad(
+                prediction, queries, torch.ones_like(prediction), create_graph=True
+            )[0]
+            eikonal = (gradient.norm(dim=-1) - 1).square().mean()
+        else:
+            eikonal = sdf_loss.new_zeros(())
+        loss = sdf_loss + eikonal_weight * eikonal
+        loss.backward()
+        optimizer.step()
+        if step % eval_interval == 0 or step == 1 or step == steps:
+            model.eval()
+            with torch.no_grad():
+                val_mae = (prediction_fn(val_q) - val_y).abs().mean().item()
+            curves.append({"step": step, "train_loss": loss.item(),
+                           "validation_mae": val_mae})
+            model.train()
+    if train_q.is_cuda:
+        torch.cuda.synchronize(train_q.device)
+    return perf_counter() - start, curves
+
+
+def append_metrics(rows, dataset, seed, name, model, prediction_fn, test_q, test_y,
+                   expert_points, repeats, warmup, training_seconds, peak_memory_bytes):
+    record = evaluate(model, prediction_fn, test_q, test_y, timing_repeats=repeats,
+                      timing_warmup=warmup)
+    weights = None
+    if hasattr(model, "router"):
+        with torch.no_grad():
+            weights = model.router(test_q, expert_points)
+    if weights is None:
+        entropy, utilization_min, utilization_max, dead_fraction = (None,) * 4
+    else:
+        safe_weights = weights.clamp_min(torch.finfo(weights.dtype).tiny)
+        entropy = (-(weights * safe_weights.log()).sum(-1)).mean().item()
+        utilization = weights.mean(0)
+        utilization_min = utilization.min().item()
+        utilization_max = utilization.max().item()
+        dead_fraction = (utilization < 1e-4).float().mean().item()
+    retrieval_fallback = getattr(
+        getattr(getattr(model, "router", None), "retriever", None),
+        "last_fallback_fraction", None
+    )
+    rows.append({
+        "dataset": dataset, "seed": seed, "method": name,
+        "training_seconds": training_seconds,
+        "peak_cuda_memory_bytes": peak_memory_bytes,
+        "attention_entropy": entropy,
+        "utilization_min": utilization_min,
+        "utilization_max": utilization_max,
+        "dead_expert_fraction": dead_fraction,
+        "retrieval_fallback_fraction": retrieval_fallback,
+        **record.as_dict(),
+    })
+
+
+def tensor_hash(tensor):
+    return hashlib.sha256(tensor.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
+
+
+def source_hashes():
+    root = Path(__file__).resolve().parents[1]
+    names = ["scripts/train_router_comparisons.py", "src/moe_sdf/models.py",
+             "src/moe_sdf/evaluation.py", "src/moe_sdf/data.py", "pyproject.toml"]
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+            for name in names}
+
+
+def json_safe(value):
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    return value
+
+
+def write_run_metadata(path, dataset, seed, args, data, expert_points):
+    points, normals, _, train_q, val_q, test_q = data
+    config = {
+        "dataset": dataset,
+        "seed": seed,
+        "source_hashes_sha256": source_hashes(),
+        "split_hashes_sha256": {
+            "train_queries": tensor_hash(train_q),
+            "validation_queries": tensor_hash(val_q),
+            "test_queries": tensor_hash(test_q),
+            "surface_points": tensor_hash(points),
+            "surface_normals": tensor_hash(normals),
+            "expert_points": tensor_hash(expert_points),
+        },
+        "settings": json_safe(vars(args)),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def write_rows(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as stream:
+        if not rows:
+            return
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
+    points, normals, sdf_fn, train_q, val_q, test_q = data
+    train_y = sdf_fn(train_q).reshape(-1, 1)
+    val_y = sdf_fn(val_q).reshape(-1, 1)
+    test_y = sdf_fn(test_q).reshape(-1, 1)
+    expert_points, expert_normals, _ = select_experts(
+        points, normals, min(args.expert_count, len(points)),
+        torch.Generator().manual_seed(args.seed + 1000),
+    )
+    train_q, val_q, test_q = (x.to(args.device) for x in (train_q, val_q, test_q))
+    train_y, val_y, test_y = (x.to(args.device) for x in (train_y, val_y, test_y))
+    points, normals = points.to(args.device), normals.to(args.device)
+    expert_points, expert_normals = expert_points.to(args.device), expert_normals.to(args.device)
+    config_dir = args.output.parent / "run_configs"
+    slug = Path(dataset_name).stem if dataset_name != "analytic_sphere" else dataset_name
+    run_config_path = write_run_metadata(
+        config_dir / f"{slug}_{args.experiment_name}_seed_{args.seed}.json",
+        dataset_name, args.seed, args, data, expert_points
+    )
+
+    for name in args.methods:
+        torch.manual_seed(args.seed)
+        if torch.device(args.device).type == "cuda":
+            torch.cuda.reset_peak_memory_stats(args.device)
+        if name == "global_mlp":
+            model = SDFMLP().to(args.device)
+            prediction_fn = model
+        else:
+            if name == "uniform":
+                router = UniformRouter()
+            elif name == "distance":
+                router = DistanceRouter(temperature=args.temperature)
+            elif name == "learned":
+                router = LearnedRouter(feature_dim=args.feature_dim)
+            elif name == "distance_modulated":
+                router = DistanceModulatedRouter(
+                    feature_dim=args.feature_dim,
+                    modulation_strength=args.modulation_strength,
+                )
+            elif name == "top_m_learned":
+                router = TopKRouter(LearnedRouter(feature_dim=args.feature_dim),
+                                    min(args.top_m, len(expert_points)))
+            elif name == "kdtree_learned":
+                router = RetrievedRouter(
+                    LearnedRouter(feature_dim=args.feature_dim),
+                    KDTreeRetriever(expert_points), min(args.top_m, len(expert_points)),
+                )
+            else:
+                router = RetrievedRouter(
+                    LearnedRouter(feature_dim=args.feature_dim),
+                    SpatialCellRetriever(expert_points, args.cell_size, search_radius=1),
+                    min(args.top_m, len(expert_points)),
+                )
+            model = MixtureSDF(TangentPlaneExperts(), router).to(args.device)
+            prediction_fn = lambda query, m=model: m(query, expert_points, expert_normals)
+
+        training_seconds, curve = train_variant(
+            name, model, prediction_fn, train_q, train_y, val_q, val_y,
+            args.steps, args.batch_size, args.learning_rate, args.eikonal_weight,
+            args.eval_interval, args.seed,
+        )
+        for item in curve:
+            curve_rows.append({"dataset": dataset_name, "seed": args.seed,
+                               "method": name, **item})
+        append_metrics(rows, dataset_name, args.seed, name, model,
+                       prediction_fn, test_q, test_y, expert_points,
+                       args.timing_repeats, args.timing_warmup,
+                       training_seconds, None)
+        rows[-1]["run_config"] = str(run_config_path)
+        if torch.device(args.device).type == "cuda":
+            rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
+
+        if name == "learned":
+            learned_router = model.router
+            linear = SeparableLinearAttentionSDF(learned_router).to(args.device).eval()
+            cache_start = perf_counter()
+            with torch.no_grad():
+                linear.build_cache(expert_points, expert_normals)
+            if torch.device(args.device).type == "cuda":
+                torch.cuda.synchronize(args.device)
+            cache_build_ms = (perf_counter() - cache_start) * 1000
+            exact_fn = lambda query: model(query, expert_points, expert_normals)
+            linear_fn = linear
+            exact_y = exact_fn(test_q)
+            linear_y = linear_fn(test_q)
+            record = evaluate(linear, linear_fn, test_q, test_y,
+                              timing_repeats=args.timing_repeats,
+                              timing_warmup=args.timing_warmup)
+            linear_rows.append({
+                "dataset": dataset_name, "seed": args.seed,
+                "mae": record.mae, "rmse": record.rmse,
+                "eikonal_error": record.eikonal_error,
+                "latency_ms": record.latency_ms,
+                "parameter_count": record.parameter_count,
+                "cache_build_ms": cache_build_ms,
+                "approx_mae_vs_exact": (linear_y - exact_y).abs().mean().item(),
+                "approx_rmse_vs_exact": (linear_y - exact_y).square().mean().sqrt().item(),
+            })
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mesh", type=Path, nargs="*", default=[])
+    parser.add_argument("--output", type=Path, default=Path("results/trained_router_comparison.csv"))
+    parser.add_argument("--experiment-name", default="router_comparison")
+    parser.add_argument("--methods", nargs="+", default=[
+        "global_mlp", "uniform", "distance", "learned", "distance_modulated",
+        "top_m_learned", "kdtree_learned", "spatial_cells_learned",
+    ])
+    parser.add_argument("--linear-output", type=Path,
+                        default=Path("results/trained_linear_attention.csv"))
+    parser.add_argument("--curves-output", type=Path,
+                        default=Path("results/training_curves.csv"))
+    parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    parser.add_argument("--steps", type=int, default=300)
+    parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--eikonal-weight", type=float, default=0.1)
+    parser.add_argument("--surface-count", type=int, default=2048)
+    parser.add_argument("--train-count", type=int, default=4096)
+    parser.add_argument("--test-count", type=int, default=1024)
+    parser.add_argument("--validation-count", type=int, default=1024)
+    parser.add_argument("--expert-count", type=int, default=64)
+    parser.add_argument("--top-m", type=int, default=16)
+    parser.add_argument("--feature-dim", type=int, default=32)
+    parser.add_argument("--temperature", type=float, default=0.1)
+    parser.add_argument("--modulation-strength", type=float, default=1.0)
+    parser.add_argument("--cell-size", type=float, default=0.15)
+    parser.add_argument("--timing-repeats", type=int, default=5)
+    parser.add_argument("--timing-warmup", type=int, default=5)
+    parser.add_argument("--eval-interval", type=int, default=25)
+    parser.add_argument("--device", default="cpu")
+    args = parser.parse_args()
+    rows, linear_rows, curve_rows = [], [], []
+    paths = args.mesh or [None]
+    for path in paths:
+        dataset_name = str(path) if path else "analytic_sphere"
+        for seed in args.seeds:
+            args.seed = seed
+            if path:
+                data = mesh_data(path, args.surface_count, args.train_count,
+                                 args.validation_count, args.test_count, seed)
+            else:
+                data = sphere_data(args.surface_count, args.train_count,
+                                   args.validation_count, args.test_count, seed)
+            run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows)
+    write_rows(args.output, rows)
+    write_rows(args.linear_output, linear_rows)
+    write_rows(args.curves_output, curve_rows)
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        dirty = bool(subprocess.check_output(
+            ["git", "status", "--porcelain"], text=True, stderr=subprocess.DEVNULL
+        ).strip())
+    except (OSError, subprocess.CalledProcessError):
+        commit = None
+        dirty = None
+    metadata = {
+        "python": sys.version,
+        "platform": platform.platform(),
+        "torch": torch.__version__,
+        "device": args.device,
+        "git_commit": commit,
+        "git_worktree_dirty": dirty,
+        "source_hashes_sha256": source_hashes(),
+        "settings": json_safe(vars(args)),
+    }
+    metadata_text = json.dumps(metadata, indent=2, sort_keys=True) + "\n"
+    metadata_paths = [args.output.with_suffix(".metadata.json"),
+                      args.linear_output.with_suffix(".metadata.json"),
+                      args.curves_output.with_suffix(".metadata.json")]
+    for metadata_path in metadata_paths:
+        metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        metadata_path.write_text(metadata_text)
+    print(f"Wrote {args.output}")
+    print(f"Wrote {args.linear_output}")
+    print(f"Wrote {args.curves_output}")
+    print(f"Wrote {metadata_path}")
+
+
+if __name__ == "__main__":
+    main()

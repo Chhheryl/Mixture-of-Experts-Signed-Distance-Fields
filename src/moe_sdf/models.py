@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+import math
 import torch
 from torch import Tensor, nn
 
@@ -29,11 +30,31 @@ class TangentPlaneExperts(ExpertBank):
     def forward(self, queries, expert_points, expert_normals):
         return ((queries[:, None] - expert_points[None]) * expert_normals[None]).sum(-1)
 
+    def forward_selected(self, queries, expert_points, expert_normals, expert_indices):
+        """Evaluate only the selected query/expert pairs, with indices [B, M]."""
+        points = expert_points[expert_indices]
+        normals = expert_normals[expert_indices]
+        return ((queries[:, None] - points) * normals).sum(-1)
+
 
 class Router(nn.Module, ABC):
     """Person B boundary: return normalized weights [B, K]."""
     @abstractmethod
     def forward(self, queries: Tensor, expert_points: Tensor) -> Tensor: ...
+
+
+class UniformRouter(Router):
+    """Assign equal weight to every expert, independent of coordinates."""
+    def forward(self, queries: Tensor, expert_points: Tensor) -> Tensor:
+        if queries.ndim != 2 or queries.shape[1] != 3:
+            raise ValueError("queries must have shape [B, 3]")
+        if expert_points.ndim != 2 or expert_points.shape[1] != 3:
+            raise ValueError("expert_points must have shape [K, 3]")
+        if expert_points.shape[0] == 0:
+            raise ValueError("expert_points must contain at least one expert")
+        return queries.new_full(
+            (queries.shape[0], expert_points.shape[0]), 1.0 / expert_points.shape[0]
+        )
 
 
 class DistanceRouter(Router):
@@ -45,6 +66,243 @@ class DistanceRouter(Router):
 
     def forward(self, queries, expert_points):
         return torch.softmax(-torch.cdist(queries, expert_points).square() / self.temperature, -1)
+
+
+class LearnedRouter(Router):
+    """Attend from learned query features to learned expert-point key features.
+
+    ``queries`` has shape ``[B, 3]`` and ``expert_points`` has shape ``[K, 3]``.
+    The learned projections produce features of shape ``[B, D]`` and ``[K, D]``;
+    scaled dot-product attention then returns normalized weights ``[B, K]``.
+    """
+    def __init__(self, feature_dim=32, temperature=1.0):
+        super().__init__()
+        if feature_dim <= 0:
+            raise ValueError("feature_dim must be positive")
+        if temperature <= 0:
+            raise ValueError("temperature must be positive")
+        self.feature_dim = feature_dim
+        self.temperature = temperature
+        self.query_projection = nn.Linear(3, feature_dim)
+        self.key_projection = nn.Linear(3, feature_dim)
+
+    def forward(self, queries: Tensor, expert_points: Tensor) -> Tensor:
+        if queries.ndim != 2 or queries.shape[1] != 3:
+            raise ValueError("queries must have shape [B, 3]")
+        if expert_points.ndim != 2 or expert_points.shape[1] != 3:
+            raise ValueError("expert_points must have shape [K, 3]")
+        query_features = self.query_projection(queries)
+        key_features = self.key_projection(expert_points)
+        scores = query_features @ key_features.transpose(0, 1)
+        scores = scores / (self.temperature * self.feature_dim**0.5)
+        return torch.softmax(scores, dim=-1)
+
+
+class DistanceModulatedRouter(LearnedRouter):
+    """Learned attention with an explicit penalty for distant experts.
+
+    ``modulation_strength`` is the nonnegative coefficient on squared distance.
+    Set ``learnable_modulation=True`` to learn that coefficient during training.
+    """
+    def __init__(self, feature_dim=32, temperature=1.0,
+                 modulation_strength=1.0, learnable_modulation=False):
+        super().__init__(feature_dim=feature_dim, temperature=temperature)
+        if modulation_strength < 0:
+            raise ValueError("modulation_strength must be nonnegative")
+        self.learnable_modulation = learnable_modulation
+        if learnable_modulation:
+            # Inverse softplus keeps the learned coefficient nonnegative.
+            initial_strength = max(float(modulation_strength), 1e-8)
+            raw_strength = torch.log(torch.expm1(torch.tensor(initial_strength)))
+            self.raw_modulation_strength = nn.Parameter(raw_strength)
+        else:
+            self.register_buffer(
+                "fixed_modulation_strength", torch.tensor(float(modulation_strength))
+            )
+
+    @property
+    def modulation_strength(self) -> Tensor:
+        if self.learnable_modulation:
+            return torch.nn.functional.softplus(self.raw_modulation_strength)
+        return self.fixed_modulation_strength
+
+    def forward(self, queries: Tensor, expert_points: Tensor) -> Tensor:
+        if queries.ndim != 2 or queries.shape[1] != 3:
+            raise ValueError("queries must have shape [B, 3]")
+        if expert_points.ndim != 2 or expert_points.shape[1] != 3:
+            raise ValueError("expert_points must have shape [K, 3]")
+        scores = self.query_projection(queries) @ self.key_projection(expert_points).T
+        scores = scores / (self.temperature * self.feature_dim**0.5)
+        squared_distances = torch.cdist(queries, expert_points).square()
+        scores = scores - self.modulation_strength * squared_distances
+        return torch.softmax(scores, dim=-1)
+
+
+class TopKRouter(Router):
+    """Keep only the top-m experts from a dense router's scores.
+
+    The public forward result remains dense [B, K], with zero weights for
+    unselected experts. ``route_selected`` exposes compact [B, m] indices and
+    normalized weights for models that can evaluate only selected experts.
+    Dense scoring still costs O(K); this reduces expert evaluation work.
+    """
+    def __init__(self, base_router: Router, top_m: int):
+        super().__init__()
+        if top_m <= 0:
+            raise ValueError("top_m must be positive")
+        self.base_router = base_router
+        self.top_m = top_m
+
+    def route_selected(self, queries: Tensor, expert_points: Tensor):
+        dense_weights = self.base_router(queries, expert_points)
+        if self.top_m > dense_weights.shape[1]:
+            raise ValueError("top_m cannot exceed the number of expert points")
+        selected_weights, indices = torch.topk(dense_weights, self.top_m, dim=-1)
+        selected_weights = selected_weights / selected_weights.sum(dim=-1, keepdim=True)
+        return indices, selected_weights
+
+    def forward(self, queries: Tensor, expert_points: Tensor) -> Tensor:
+        indices, selected_weights = self.route_selected(queries, expert_points)
+        dense_weights = selected_weights.new_zeros(
+            queries.shape[0], expert_points.shape[0]
+        )
+        return dense_weights.scatter(1, indices, selected_weights)
+
+
+class KDTreeRetriever:
+    """Exact nearest-candidate retrieval using SciPy's CPU cKDTree."""
+    def __init__(self, expert_points: Tensor):
+        from scipy.spatial import cKDTree
+
+        self.expert_count = expert_points.shape[0]
+        self.tree = cKDTree(expert_points.detach().cpu().numpy())
+
+    def retrieve(self, queries: Tensor, candidate_count: int) -> Tensor:
+        if not 0 < candidate_count <= self.expert_count:
+            raise ValueError("candidate_count must be between 1 and the expert count")
+        _, indices = self.tree.query(queries.detach().cpu().numpy(), k=candidate_count)
+        return torch.as_tensor(indices, device=queries.device, dtype=torch.long).reshape(
+            queries.shape[0], candidate_count
+        )
+
+
+class SpatialCellRetriever:
+    """Nearest-candidate retrieval from a uniform spatial grid.
+
+    With ``search_radius=None``, retrieval is exact. A fixed radius gives faster
+    approximate local lookup; sparse neighborhoods fall back to exact search.
+    """
+    def __init__(self, expert_points: Tensor, cell_size: float,
+                 search_radius: int | None = None):
+        if cell_size <= 0:
+            raise ValueError("cell_size must be positive")
+        if search_radius is not None and search_radius < 0:
+            raise ValueError("search_radius must be nonnegative or None")
+        self.cell_size = float(cell_size)
+        self.search_radius = search_radius
+        self.points = expert_points.detach().cpu()
+        self.expert_count = self.points.shape[0]
+        self.cells = {}
+        for index, point in enumerate(self.points.tolist()):
+            cell = tuple(math.floor(value / self.cell_size) for value in point)
+            self.cells.setdefault(cell, []).append(index)
+
+    def retrieve(self, queries: Tensor, candidate_count: int) -> Tensor:
+        if not 0 < candidate_count <= self.expert_count:
+            raise ValueError("candidate_count must be between 1 and the expert count")
+        results = []
+        fallback_queries = 0
+        for query in queries.detach().cpu():
+            q = query.tolist()
+            query_cell = tuple(math.floor(value / self.cell_size) for value in q)
+            if self.search_radius is not None:
+                radius = self.search_radius
+                candidates = [
+                    index
+                    for x in range(query_cell[0] - radius, query_cell[0] + radius + 1)
+                    for y in range(query_cell[1] - radius, query_cell[1] + radius + 1)
+                    for z in range(query_cell[2] - radius, query_cell[2] + radius + 1)
+                    for index in self.cells.get((x, y, z), ())
+                ]
+                if len(candidates) >= candidate_count:
+                    distances = (self.points[candidates] - query).square().sum(-1)
+                    nearest = torch.topk(distances, candidate_count, largest=False).indices
+                    results.append(torch.tensor(candidates, dtype=torch.long)[nearest])
+                    continue
+                fallback_queries += 1
+
+            def cell_lower_bound(cell):
+                squared = 0.0
+                for coordinate, cell_coordinate in zip(q, cell):
+                    low = cell_coordinate * self.cell_size
+                    high = low + self.cell_size
+                    gap = max(low - coordinate, 0.0, coordinate - high)
+                    squared += gap * gap
+                return squared
+
+            ordered_cells = sorted(self.cells, key=cell_lower_bound)
+            candidates = []
+            best_distance = float("inf")
+            for cell in ordered_cells:
+                if len(candidates) >= candidate_count and cell_lower_bound(cell) >= best_distance:
+                    break
+                candidates.extend(self.cells[cell])
+                candidate_points = self.points[candidates]
+                distances = (candidate_points - query).square().sum(-1)
+                if len(candidates) >= candidate_count:
+                    nearest = torch.topk(distances, candidate_count, largest=False)
+                    best_distance = float(nearest.values[-1])
+            results.append(torch.tensor(candidates, dtype=torch.long)[
+                torch.topk((self.points[candidates] - query).square().sum(-1),
+                           candidate_count, largest=False).indices
+            ])
+        self.last_fallback_fraction = fallback_queries / max(1, queries.shape[0])
+        return torch.stack(results).to(device=queries.device)
+
+
+class RetrievedRouter(Router):
+    """Score only candidates supplied by a prebuilt retrieval index."""
+    def __init__(self, base_router: Router, retriever, candidate_count: int):
+        super().__init__()
+        if candidate_count <= 0:
+            raise ValueError("candidate_count must be positive")
+        self.base_router = base_router
+        self.retriever = retriever
+        self.candidate_count = candidate_count
+
+    def route_selected(self, queries: Tensor, expert_points: Tensor):
+        indices = self.retriever.retrieve(queries, self.candidate_count)
+        if self.candidate_count > expert_points.shape[0]:
+            raise ValueError("candidate_count cannot exceed the number of expert points")
+        candidate_points = expert_points[indices]
+        if isinstance(self.base_router, DistanceModulatedRouter):
+            query_features = self.base_router.query_projection(queries)
+            key_features = self.base_router.key_projection(candidate_points)
+            logits = torch.einsum("bd,bmd->bm", query_features, key_features)
+            logits = logits / (self.base_router.temperature * self.base_router.feature_dim**0.5)
+            distances = (queries[:, None] - candidate_points).square().sum(-1)
+            logits = logits - self.base_router.modulation_strength * distances
+        elif isinstance(self.base_router, LearnedRouter):
+            query_features = self.base_router.query_projection(queries)
+            key_features = self.base_router.key_projection(candidate_points)
+            logits = torch.einsum("bd,bmd->bm", query_features, key_features)
+            logits = logits / (self.base_router.temperature * self.base_router.feature_dim**0.5)
+        elif isinstance(self.base_router, DistanceRouter):
+            distances = (queries[:, None] - candidate_points).square().sum(-1)
+            logits = -distances / self.base_router.temperature
+        else:
+            # Generic router fallback: convert its candidate probabilities to logits.
+            logits = torch.cat([
+                self.base_router(queries[row:row + 1], candidate_points[row])
+                for row in range(queries.shape[0])
+            ], dim=0).clamp_min(torch.finfo(queries.dtype).tiny).log()
+        return indices, torch.softmax(logits, dim=-1)
+
+    def forward(self, queries: Tensor, expert_points: Tensor) -> Tensor:
+        indices, weights = self.route_selected(queries, expert_points)
+        return weights.new_zeros(queries.shape[0], expert_points.shape[0]).scatter(
+            1, indices, weights
+        )
 
 
 def aggregate_experts(expert_values: Tensor, weights: Tensor) -> Tensor:
@@ -61,5 +319,81 @@ class MixtureSDF(nn.Module):
         self.experts, self.router = experts, router
 
     def forward(self, queries, expert_points, expert_normals):
+        if isinstance(self.router, (TopKRouter, RetrievedRouter)):
+            indices, weights = self.router.route_selected(queries, expert_points)
+            if hasattr(self.experts, "forward_selected"):
+                values = self.experts.forward_selected(
+                    queries, expert_points, expert_normals, indices
+                )
+            else:
+                values = self.experts(queries, expert_points, expert_normals).gather(1, indices)
+            return (values * weights).sum(-1, keepdim=True)
         return aggregate_experts(self.experts(queries, expert_points, expert_normals),
                                  self.router(queries, expert_points))
+
+
+class SeparableLinearAttentionSDF(nn.Module):
+    """Cached linear-attention inference for tangent-plane SDF experts.
+
+    Build a cache after fitting the router and freezing expert locations/normals.
+    Subsequent calls need only query coordinates and have no K-sized query work.
+    The positive ELU feature map approximates the exponential attention kernel.
+    """
+    def __init__(self, router: LearnedRouter, modulation_strength: float = 0.0):
+        super().__init__()
+        if modulation_strength < 0:
+            raise ValueError("modulation_strength must be nonnegative")
+        self.router = router
+        self.modulation_strength = float(modulation_strength)
+        self.register_buffer("cached_key_sum", torch.empty(0), persistent=False)
+        self.register_buffer("cached_key_value", torch.empty(0), persistent=False)
+        self.cache_ready = False
+
+    @staticmethod
+    def _feature_map(values: Tensor) -> Tensor:
+        return torch.nn.functional.elu(values) + 1.0
+
+    def build_cache(self, expert_points: Tensor, expert_normals: Tensor) -> None:
+        if expert_points.ndim != 2 or expert_points.shape[1] != 3:
+            raise ValueError("expert_points must have shape [K, 3]")
+        if expert_normals.shape != expert_points.shape:
+            raise ValueError("expert_normals must have shape [K, 3]")
+        dim = self.router.feature_dim
+        score_scale = (dim**0.5 * self.router.temperature) ** -0.5
+        key_features = self.router.key_projection(expert_points) * score_scale
+        if self.modulation_strength:
+            spatial_scale = (2 * self.modulation_strength) ** 0.5
+            key_features = torch.cat(
+                [key_features, spatial_scale * expert_points,
+                 -self.modulation_strength * expert_points.square().sum(-1, keepdim=True)],
+                dim=-1,
+            )
+        key_features = self._feature_map(key_features)
+
+        # n_j^T(x-p_j) = [x,1]^T [n_j, -n_j^T p_j].
+        basis_coefficients = torch.cat(
+            [expert_normals, -(expert_normals * expert_points).sum(-1, keepdim=True)], dim=-1
+        )
+        self.cached_key_sum = key_features.sum(0)
+        self.cached_key_value = key_features.transpose(0, 1) @ basis_coefficients
+        self.cache_ready = True
+
+    def forward(self, queries: Tensor) -> Tensor:
+        if not self.cache_ready:
+            raise RuntimeError("call build_cache before linear-attention inference")
+        if queries.ndim != 2 or queries.shape[1] != 3:
+            raise ValueError("queries must have shape [B, 3]")
+        query_features = self.router.query_projection(queries)
+        dim = self.router.feature_dim
+        score_scale = (dim**0.5 * self.router.temperature) ** -0.5
+        query_features = query_features * score_scale
+        if self.modulation_strength:
+            query_features = torch.cat(
+                [query_features, (2 * self.modulation_strength) ** 0.5 * queries,
+                 torch.ones_like(queries[:, :1])], dim=-1
+            )
+        query_features = self._feature_map(query_features)
+        basis = torch.cat([queries, torch.ones_like(queries[:, :1])], dim=-1)
+        numerator = ((query_features @ self.cached_key_value) * basis).sum(-1, keepdim=True)
+        denominator = query_features @ self.cached_key_sum
+        return numerator / denominator.clamp_min(torch.finfo(denominator.dtype).tiny).unsqueeze(-1)

@@ -1,0 +1,2 @@
+dataset,seed,mae,rmse,eikonal_error,latency_ms,parameter_count,cache_build_ms,approx_mae_vs_exact,approx_rmse_vs_exact
+data/thingi10k_subset/meshes/61792_61792.stl,0,0.22562240064144135,0.30659547448158264,0.6918444633483887,0.13837497681379318,256,0.85575005505234,0.004512912593781948,0.007411316502839327

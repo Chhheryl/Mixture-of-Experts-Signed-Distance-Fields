@@ -1,0 +1,54 @@
+{
+  "dataset": "analytic_sphere",
+  "seed": 0,
+  "settings": {
+    "batch_size": 16,
+    "cell_size": 0.15,
+    "curves_output": "results/repro_check_curves.csv",
+    "device": "cpu",
+    "eikonal_weight": 0.0,
+    "eval_interval": 1,
+    "experiment_name": "reproducibility_gate",
+    "expert_count": 16,
+    "feature_dim": 32,
+    "learning_rate": 0.0001,
+    "linear_output": "results/repro_check_linear.csv",
+    "mesh": [],
+    "methods": [
+      "global_mlp",
+      "distance",
+      "learned",
+      "distance_modulated"
+    ],
+    "modulation_strength": 1.0,
+    "output": "results/repro_check.csv",
+    "seed": 0,
+    "seeds": [
+      0
+    ],
+    "steps": 2,
+    "surface_count": 64,
+    "temperature": 0.1,
+    "test_count": 32,
+    "timing_repeats": 2,
+    "timing_warmup": 1,
+    "top_m": 8,
+    "train_count": 32,
+    "validation_count": 16
+  },
+  "source_hashes_sha256": {
+    "pyproject.toml": "c9d023f050c179461db4db31260d0ecf1ceb7f351217cce38bb797d5afa90f6e",
+    "scripts/train_router_comparisons.py": "6ce8687a8526c2e45c7abe379f4346ac067b3cdc77a4fa6a3c4e53d1eac2dfd4",
+    "src/moe_sdf/data.py": "90e9d8ef66654151d8777759078e53969bc5551dc78ffa14f9559ac60ad50445",
+    "src/moe_sdf/evaluation.py": "e9089210770e407592e9b035ab45cbb79ffb4257735a28b6b5cdba46f1731c63",
+    "src/moe_sdf/models.py": "704b68573e96e25e7234a034de5e5544e9a89bb07ad2bc3ed883621196c691b7"
+  },
+  "split_hashes_sha256": {
+    "expert_points": "8c4ac0df8878356e6b777888a0324c8c02f45f103b522afb7cb41144f286ee5a",
+    "surface_normals": "ec0a1575865d7c6105d9228d1859c2a5a065fb67918f5e3f54ce16f2649e4bde",
+    "surface_points": "ec0a1575865d7c6105d9228d1859c2a5a065fb67918f5e3f54ce16f2649e4bde",
+    "test_queries": "a483d23ac73545e7ec6a7a6b1822c8cd8e0686fb4ad8fe19c2dda94a6608cedf",
+    "train_queries": "c24c3cdf0a3fa8503792142eab0860dd2256f87ac1a072fdb8bd5453d6a064de",
+    "validation_queries": "1601a58e16acd0d3720db3711665d8ea415228efdd945105eeee999bb078b16b"
+  }
+}
