@@ -129,3 +129,17 @@ model = MixtureSDF(
 )
 prediction = model(queries, expert_points, expert_normals)  # [B, 1]
 ```
+
+## AnchorKernelRouter and AnchorKernelLinearSDF (exact linear attention)
+
+Post-hoc linearization of a *trained* softmax router does not work: trained routers are sharp (scores up to ~255 on the sphere), so the elu+1 map misses exact attention by ~0.73 MAE, and FAVOR+ positive random features miss it by ~0.97 even with 4096 features (their variance grows like `exp(||q||^2)`). Instead, train with a kernel that factorizes by construction:
+
+\[
+\kappa(x,p_j)=\sum_{r=1}^{R}\exp\!\big(-\beta_r\lVert x-c_r\rVert^2+a_r(x)\big)\,
+\exp\!\big(-\beta_r\lVert p_j-c_r\rVert^2+b_r(p_j)\big),\qquad
+w_{xj}=\frac{\kappa(x,p_j)}{\sum_l\kappa(x,p_l)}.
+\]
+
+The anchors `c_r` (initialized from random surface points), localities `beta_r` and the MLPs `a`, `b` are all learned. Because `kappa = phi_q(x)^T phi_k(p_j)` with positive features, `AnchorKernelLinearSDF.build_cache` stores `sum_j phi_k(p_j) [n_j, -n_j^T p_j]^T` and `sum_j phi_k(p_j)`. Inference is then **exact** (cache vs. dense agreement ~1e-7), with an `O(K R)` cache build and `O(R)` per query. Per-anchor key offsets are moved into the query factor so that no anchor underflows.
+
+Sphere, K=64, R=256, 3 seeds: MAE 0.041 vs. 0.031 for the exact softmax router; elu+1 on the softmax router gives 0.76. Query latency for 4096 queries stays at 3–5 ms from K=64 to 32768, while dense attention grows from 4 ms to 800 ms.
