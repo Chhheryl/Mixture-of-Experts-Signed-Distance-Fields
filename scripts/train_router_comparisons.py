@@ -214,23 +214,25 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
             elif name == "distance":
                 router = DistanceRouter(temperature=args.temperature)
             elif name == "learned":
-                router = LearnedRouter(feature_dim=args.feature_dim)
+                router = LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature)
             elif name == "distance_modulated":
                 router = DistanceModulatedRouter(
                     feature_dim=args.feature_dim,
+                    temperature=args.temperature,
                     modulation_strength=args.modulation_strength,
+                    learnable_modulation=True,
                 )
             elif name == "top_m_learned":
-                router = TopKRouter(LearnedRouter(feature_dim=args.feature_dim),
+                router = TopKRouter(LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
                                     min(args.top_m, len(expert_points)))
             elif name == "kdtree_learned":
                 router = RetrievedRouter(
-                    LearnedRouter(feature_dim=args.feature_dim),
+                    LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
                     KDTreeRetriever(expert_points), min(args.top_m, len(expert_points)),
                 )
             else:
                 router = RetrievedRouter(
-                    LearnedRouter(feature_dim=args.feature_dim),
+                    LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
                     SpatialCellRetriever(expert_points, args.cell_size, search_radius=1),
                     min(args.top_m, len(expert_points)),
                 )
@@ -239,7 +241,9 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
 
         training_seconds, curve = train_variant(
             name, model, prediction_fn, train_q, train_y, val_q, val_y,
-            args.steps, args.batch_size, args.learning_rate, args.eikonal_weight,
+            args.steps, args.batch_size,
+            args.learning_rate if name == "global_mlp" else args.router_learning_rate,
+            args.eikonal_weight,
             args.eval_interval, args.seed,
         )
         for item in curve:
@@ -295,9 +299,12 @@ def main():
     parser.add_argument("--curves-output", type=Path,
                         default=Path("results/training_curves.csv"))
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
-    parser.add_argument("--steps", type=int, default=300)
+    parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--batch-size", type=int, default=256)
-    parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--learning-rate", type=float, default=1e-3,
+                        help="Adam learning rate for the global MLP baseline")
+    parser.add_argument("--router-learning-rate", type=float, default=1e-2,
+                        help="Adam learning rate for router parameters")
     parser.add_argument("--eikonal-weight", type=float, default=0.1)
     parser.add_argument("--surface-count", type=int, default=2048)
     parser.add_argument("--train-count", type=int, default=4096)
