@@ -69,9 +69,29 @@ def balance_penalty(weights):
     return usage.numel() * usage.square().sum() - 1
 
 
+def distillation_kl(teacher_weights, student_weights):
+    """Mean KL(teacher || student) over a batch of attention rows."""
+    tiny = torch.finfo(student_weights.dtype).tiny
+    teacher = teacher_weights.detach()
+    return (teacher * (teacher.clamp_min(tiny).log()
+                       - student_weights.clamp_min(tiny).log())).sum(-1).mean()
+
+
+def farthest_point_indices(points, count, generator):
+    """Greedy farthest-point sampling from a seeded random start."""
+    count = min(count, len(points))
+    chosen = torch.empty(count, dtype=torch.long)
+    chosen[0] = torch.randint(len(points), (1,), generator=generator).item()
+    distance = (points - points[chosen[0]]).square().sum(-1)
+    for index in range(1, count):
+        chosen[index] = distance.argmax()
+        distance = torch.minimum(distance, (points - points[chosen[index]]).square().sum(-1))
+    return chosen
+
+
 def train_variant(name, model, prediction_fn, train_q, train_y, val_q, val_y,
                   steps, batch_size, lr, eikonal_weight, eval_interval, seed,
-                  balance_fn=None, balance_weight=0.0):
+                  balance_fn=None, balance_weight=0.0, distill_fn=None, distill_weight=0.0):
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
     if not parameters:
         with torch.no_grad():
@@ -99,6 +119,8 @@ def train_variant(name, model, prediction_fn, train_q, train_y, val_q, val_y,
         loss = sdf_loss + eikonal_weight * eikonal
         if balance_fn is not None and balance_weight:
             loss = loss + balance_weight * balance_penalty(balance_fn(queries.detach()))
+        if distill_fn is not None and distill_weight:
+            loss = loss + distill_weight * distill_fn(queries.detach())
         loss.backward()
         optimizer.step()
         if step % eval_interval == 0 or step == 1 or step == steps:
@@ -270,17 +292,23 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
                     modulation_strength=args.modulation_strength,
                     learnable_modulation=True,
                 )
-            elif name == "anchor_kernel":
+            elif name in ("anchor_kernel", "anchor_kernel_distill"):
                 anchor_generator = torch.Generator().manual_seed(args.seed + 2000)
+                anchor_count = (max(1, round(args.anchors_per_expert * len(expert_points)))
+                                if args.anchors_per_expert > 0 else args.anchor_count)
                 if args.anchor_init == "experts":
                     # Seed anchors on the expert locations; top up with surface points.
-                    extra = max(args.anchor_count - len(expert_points), 0)
+                    extra = max(anchor_count - len(expert_points), 0)
                     extra_ids = torch.randperm(len(points), generator=anchor_generator)[:extra]
-                    anchors = torch.cat([expert_points[:args.anchor_count],
+                    anchors = torch.cat([expert_points[:anchor_count],
                                          points[extra_ids.to(points.device)]])
+                elif args.anchor_init == "fps":
+                    anchor_ids = farthest_point_indices(points.cpu(), anchor_count,
+                                                        anchor_generator)
+                    anchors = points[anchor_ids.to(points.device)]
                 else:
                     anchor_ids = torch.randperm(len(points), generator=anchor_generator)
-                    anchors = points[anchor_ids[:args.anchor_count].to(points.device)]
+                    anchors = points[anchor_ids[:anchor_count].to(points.device)]
                 router = AnchorKernelRouter(anchors,
                                             initial_locality=args.anchor_locality)
             elif name == "top_m_learned":
@@ -300,6 +328,21 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
             model = MixtureSDF(EXPERT_BANKS[args.experts](), router).to(args.device)
             prediction_fn = lambda query, m=model: m(query, expert_points, expert_normals)
 
+        distill_fn, teacher_seconds = None, 0.0
+        if name == "anchor_kernel_distill":
+            # Teacher: the exact softmax router, trained exactly like "learned".
+            torch.manual_seed(args.seed)
+            teacher = MixtureSDF(EXPERT_BANKS[args.experts](),
+                                 LearnedRouter(feature_dim=args.feature_dim,
+                                               temperature=args.temperature)).to(args.device)
+            teacher_seconds, _ = train_variant(
+                "learned", teacher,
+                lambda query, m=teacher: m(query, expert_points, expert_normals),
+                train_q, train_y, val_q, val_y, args.steps, args.batch_size,
+                args.router_learning_rate, args.eikonal_weight, args.eval_interval, args.seed)
+            teacher.eval()
+            distill_fn = lambda q, m=model, t=teacher: distillation_kl(
+                t.router(q, expert_points), m.router(q, expert_points))
         training_seconds, curve = train_variant(
             name, model, prediction_fn, train_q, train_y, val_q, val_y,
             args.steps, args.batch_size,
@@ -309,7 +352,9 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
             balance_fn=(lambda q, m=model: m.router(q, expert_points))
             if name in args.balance_methods else None,
             balance_weight=args.balance_weight,
+            distill_fn=distill_fn, distill_weight=args.distill_weight,
         )
+        training_seconds += teacher_seconds
         for item in curve:
             curve_rows.append({"dataset": dataset_name, "seed": args.seed,
                                "method": name, **item})
@@ -322,7 +367,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         if torch.device(args.device).type == "cuda":
             rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
 
-        cacheable = name == "anchor_kernel" and isinstance(model.experts, SeparableExpertBank)
+        cacheable = name.startswith("anchor_kernel") and isinstance(model.experts, SeparableExpertBank)
         elu_supported = name == "learned" and isinstance(model.experts, TangentPlaneExperts)
         if cacheable or elu_supported:
             if name == "learned":
@@ -393,10 +438,15 @@ def main():
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--modulation-strength", type=float, default=1.0)
     parser.add_argument("--anchor-count", type=int, default=256)
-    parser.add_argument("--anchor-init", choices=["surface", "experts"], default="surface")
+    parser.add_argument("--anchor-init", choices=["surface", "experts", "fps"], default="surface")
+    parser.add_argument("--anchors-per-expert", type=float, default=0.0,
+                        help="if > 0, set R = round(ratio * K) instead of --anchor-count")
+    parser.add_argument("--distill-weight", type=float, default=1.0,
+                        help="KL weight for anchor_kernel_distill")
     parser.add_argument("--balance-weight", type=float, default=0.1,
                         help="weight of the expert-usage load-balancing penalty")
-    parser.add_argument("--balance-methods", nargs="*", default=["anchor_kernel"])
+    parser.add_argument("--balance-methods", nargs="*",
+                        default=["anchor_kernel", "anchor_kernel_distill"])
     parser.add_argument("--anchor-locality", type=float, default=50.0)
     parser.add_argument("--cell-size", type=float, default=0.15)
     parser.add_argument("--timing-repeats", type=int, default=5)
