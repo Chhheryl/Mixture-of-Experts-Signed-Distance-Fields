@@ -1,0 +1,71 @@
+{
+  "dataset": "analytic_sphere",
+  "seed": 1,
+  "settings": {
+    "anchor_count": 256,
+    "anchor_init": "surface",
+    "anchor_locality": 50.0,
+    "anchors_per_expert": 0.0,
+    "balance_methods": [
+      "anchor_kernel",
+      "anchor_kernel_distill"
+    ],
+    "balance_weight": 0.03,
+    "batch_size": 256,
+    "cell_size": 0.15,
+    "curves_output": "results/anchor_gap/gap_bal03_K64_sphere_curves.csv",
+    "device": "cpu",
+    "distill_weight": 1.0,
+    "eikonal_weight": 0.1,
+    "eval_interval": 25,
+    "experiment_name": "gap_bal03_K64_sphere",
+    "expert_count": 64,
+    "experts": "tangent",
+    "feature_dim": 32,
+    "learning_rate": 0.001,
+    "linear_output": "results/anchor_gap/gap_bal03_K64_sphere_linear.csv",
+    "mesh": [],
+    "methods": [
+      "anchor_kernel"
+    ],
+    "modulation_strength": 1.0,
+    "output": "results/anchor_gap/gap_bal03_K64_sphere.csv",
+    "router_learning_rate": 0.01,
+    "seed": 1,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "shape_extent": 1.1,
+    "shape_iou_samples": 100000,
+    "shape_metrics": false,
+    "shape_resolution": 128,
+    "shape_surface_samples": 30000,
+    "small_mlp_hidden": 8,
+    "steps": 3000,
+    "surface_count": 2048,
+    "temperature": 0.1,
+    "test_count": 1024,
+    "timing_repeats": 5,
+    "timing_warmup": 5,
+    "top_m": 16,
+    "train_count": 4096,
+    "validation_count": 1024
+  },
+  "source_hashes_sha256": {
+    "pyproject.toml": "3b55b5175c7057ed4e2d272602ee9a226bd8ff50e243f8887d309336afaff0f6",
+    "scripts/train_router_comparisons.py": "497901ecdcab39689862d1dcb232bd3332f578978a250f9491603b7d18522ea8",
+    "src/moe_sdf/data.py": "90e9d8ef66654151d8777759078e53969bc5551dc78ffa14f9559ac60ad50445",
+    "src/moe_sdf/evaluation.py": "8ee034f16a0c7e6a230c47c20c25079a886579210be0c29665f579ae8dfc2490",
+    "src/moe_sdf/models.py": "12d96faba33e953192678b5b0583658ed9b7a04801c1368c5d8081c655bf4cee"
+  },
+  "split_hashes_sha256": {
+    "expert_points": "131624c7d15ade12f8ab51ff2695eedbdbfb97cc431526d7a42e3e371f59aafb",
+    "surface_normals": "5f18b5c28819cb970aba45056d3ca4988368a40620e874f56777c04da274ce31",
+    "surface_points": "5f18b5c28819cb970aba45056d3ca4988368a40620e874f56777c04da274ce31",
+    "test_queries": "d0cabb0e2ecb533b92f0a0c58f8d855c4bc04e82a29dd19fd96e5b29e5ed5b5a",
+    "train_queries": "b91dd87353154a1b0c73008386d5f6e976c72b32873a7c8edcc5d6a56a2daedf",
+    "validation_queries": "e1546be7aeb71895626f9a8cf937f9f006e489d922b8b4fe881b39d46f751484"
+  }
+}
