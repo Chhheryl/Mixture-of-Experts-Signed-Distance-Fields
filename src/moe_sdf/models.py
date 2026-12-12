@@ -4,6 +4,18 @@ import torch
 from torch import Tensor, nn
 
 
+def squared_distances(a: Tensor, b: Tensor) -> Tensor:
+    """Pairwise ``||a_i - b_j||^2`` with finite gradients everywhere.
+
+    ``torch.cdist(a, b).square()`` is not safe to differentiate: for large inputs
+    cdist uses a matrix-product formula, clamps tiny negative values to 0 and
+    then takes a square root, whose gradient at 0 is infinite (NaN after the
+    chain rule). This happens when a query nearly coincides with a point.
+    """
+    return (a.square().sum(-1, keepdim=True) - 2 * a @ b.T
+            + b.square().sum(-1)[None]).clamp_min(0)
+
+
 class SDFMLP(nn.Module):
     """Frozen 3-128-128-128-1 Softplus baseline."""
     def __init__(self, hidden_dim=128, hidden_layers=3, beta=100.0):
@@ -93,7 +105,7 @@ class DistanceRouter(Router):
         self.temperature = temperature
 
     def forward(self, queries, expert_points):
-        return torch.softmax(-torch.cdist(queries, expert_points).square() / self.temperature, -1)
+        return torch.softmax(-squared_distances(queries, expert_points) / self.temperature, -1)
 
 
 class LearnedRouter(Router):
@@ -161,8 +173,7 @@ class DistanceModulatedRouter(LearnedRouter):
             raise ValueError("expert_points must have shape [K, 3]")
         scores = self.query_projection(queries) @ self.key_projection(expert_points).T
         scores = scores / (self.temperature * self.feature_dim**0.5)
-        squared_distances = torch.cdist(queries, expert_points).square()
-        scores = scores - self.modulation_strength * squared_distances
+        scores = scores - self.modulation_strength * squared_distances(queries, expert_points)
         return torch.softmax(scores, dim=-1)
 
 
@@ -458,7 +469,7 @@ class AnchorKernelRouter(Router):
 
     def _logits(self, coordinates: Tensor, mlp: nn.Module) -> Tensor:
         locality = self.log_locality.exp()
-        return -locality * torch.cdist(coordinates, self.anchors).square() + mlp(coordinates)
+        return -locality * squared_distances(coordinates, self.anchors) + mlp(coordinates)
 
     def query_logits(self, queries: Tensor) -> Tensor:
         return self._logits(queries, self.query_mlp)

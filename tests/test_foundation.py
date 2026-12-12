@@ -433,3 +433,25 @@ def test_make_watertight_winding_keeps_solid_with_large_hole():
     assert result.watertight
     normalized_solid_volume = (2 / 3 ** 0.5) ** 3
     assert result.mesh.volume > 0.85 * normalized_solid_volume
+
+
+def test_distance_based_routers_have_finite_second_order_gradients():
+    """Eikonal training differentiates through d(weights)/d(query); cdist's
+    backward divides by the distance and returned NaN near coincident points."""
+    from moe_sdf.models import AnchorKernelRouter, squared_distances
+    torch.manual_seed(0)
+    points = torch.randn(64, 3)
+    queries = torch.cat([points[:40] + 1e-7 * torch.randn(40, 3),
+                         torch.randn(24, 3)]).requires_grad_(True)
+    assert torch.allclose(squared_distances(queries, points),
+                          torch.cdist(queries, points).square(), atol=1e-5)
+    routers = [DistanceRouter(0.1), DistanceModulatedRouter(8, 0.1, 1.0, True),
+               AnchorKernelRouter(points[:30].clone())]
+    for router in routers:
+        model = MixtureSDF(TangentPlaneExperts(), router)
+        prediction = model(queries, points, torch.nn.functional.normalize(points, dim=-1))
+        gradient = torch.autograd.grad(prediction.sum(), queries, create_graph=True)[0]
+        loss = (gradient.norm(dim=-1) - 1).square().mean() + prediction.abs().mean()
+        parameters = list(router.parameters())
+        grads = torch.autograd.grad(loss, [queries] + parameters, allow_unused=True)
+        assert all(g is None or torch.isfinite(g).all() for g in grads), type(router).__name__
