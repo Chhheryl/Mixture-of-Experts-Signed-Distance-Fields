@@ -252,6 +252,10 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         if name == "global_mlp":
             model = SDFMLP().to(args.device)
             prediction_fn = model
+        elif name == "global_mlp_small":
+            # Parameter-matched to the learned/distance-modulated routers (~200 params).
+            model = SDFMLP(hidden_dim=args.small_mlp_hidden).to(args.device)
+            prediction_fn = model
         else:
             if name == "uniform":
                 router = UniformRouter()
@@ -299,7 +303,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         training_seconds, curve = train_variant(
             name, model, prediction_fn, train_q, train_y, val_q, val_y,
             args.steps, args.batch_size,
-            args.learning_rate if name == "global_mlp" else args.router_learning_rate,
+            args.learning_rate if name.startswith("global_mlp") else args.router_learning_rate,
             args.eikonal_weight,
             args.eval_interval, args.seed,
             balance_fn=(lambda q, m=model: m.router(q, expert_points))
@@ -396,6 +400,8 @@ def main():
     parser.add_argument("--timing-warmup", type=int, default=5)
     parser.add_argument("--eval-interval", type=int, default=25)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--small-mlp-hidden", type=int, default=8,
+                        help="hidden width of global_mlp_small (8 gives 185 parameters)")
     parser.add_argument("--experts", choices=sorted(EXPERT_BANKS), default="tangent",
                         help="expert bank used by every mixture-of-experts method")
     parser.add_argument("--shape-metrics", action="store_true",

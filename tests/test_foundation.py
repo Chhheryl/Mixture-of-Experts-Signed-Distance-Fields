@@ -406,3 +406,30 @@ def test_anchor_cache_rejects_non_separable_experts():
 
     with pytest.raises(TypeError):
         AnchorKernelLinearSDF(AnchorKernelRouter(torch.randn(4, 3)), Opaque())
+
+
+@pytest.mark.parametrize("method", ["winding", "floodfill"])
+def test_make_watertight_closes_a_holed_sphere(method):
+    trimesh = pytest.importorskip("trimesh")
+    if method == "winding":
+        pytest.importorskip("igl")
+    from moe_sdf.watertight import make_watertight
+    sphere = trimesh.creation.icosphere(subdivisions=3)
+    holed = trimesh.Trimesh(sphere.vertices, sphere.faces[3:], process=False)  # small hole
+    assert not holed.is_watertight
+    result = make_watertight(holed, resolution=48, surface_samples=50_000, method=method)
+    assert result.watertight and result.mesh.is_watertight
+    ratio = result.mesh.volume / (4 / 3 * math.pi)
+    assert 0.9 < ratio < 1.35  # solid, thickened by the ~1-voxel offset
+
+
+def test_make_watertight_winding_keeps_solid_with_large_hole():
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("igl")
+    from moe_sdf.watertight import make_watertight
+    box = trimesh.creation.box()
+    open_box = trimesh.Trimesh(box.vertices, box.faces[2:], process=False)  # one side removed
+    result = make_watertight(open_box, resolution=48, surface_samples=50_000)
+    assert result.watertight
+    normalized_solid_volume = (2 / 3 ** 0.5) ** 3
+    assert result.mesh.volume > 0.85 * normalized_solid_volume

@@ -10,6 +10,7 @@ dependencies = ["numpy>=1.24", "scikit-image>=0.21", "scipy>=1.10", "torch>=2.1"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+shapenet = ["libigl>=2.5"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
