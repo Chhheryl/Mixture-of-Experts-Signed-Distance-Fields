@@ -348,3 +348,61 @@ def test_surface_metrics_detect_wrong_radius_and_missing_surface():
     empty = surface_metrics(lambda q: torch.ones(len(q), 1), reference, resolution=16)
     assert not empty.surface_found
     assert math.isnan(empty.chamfer_l1) and empty.iou == 0.0
+
+
+def _make_random_separable(basis_dim=24):
+    from moe_sdf.models import SeparableExpertBank
+
+    class RandomSeparableExperts(SeparableExpertBank):
+        def __init__(self):
+            super().__init__()
+            self.basis_dim = basis_dim
+            self.query_net = torch.nn.Sequential(torch.nn.Linear(3, 16), torch.nn.Tanh(),
+                                                 torch.nn.Linear(16, basis_dim))
+            self.code_net = torch.nn.Linear(6, basis_dim)
+
+        def query_basis(self, queries):
+            return self.query_net(queries)
+
+        def expert_coefficients(self, expert_points, expert_normals):
+            return self.code_net(torch.cat([expert_points, expert_normals], -1))
+
+    return RandomSeparableExperts()
+
+
+def test_tangent_planes_are_separable_and_match_reference_formula():
+    from moe_sdf.models import SeparableExpertBank
+    points, normals = sphere_surface(20)
+    queries = torch.randn(6, 3)
+    experts = TangentPlaneExperts()
+    assert isinstance(experts, SeparableExpertBank) and experts.basis_dim == 4
+    expected = ((queries[:, None] - points[None]) * normals[None]).sum(-1)
+    assert torch.allclose(experts(queries, points, normals), expected, atol=1e-6)
+    indices = torch.randint(20, (6, 5))
+    assert torch.allclose(experts.forward_selected(queries, points, normals, indices),
+                          expected.gather(1, indices), atol=1e-6)
+
+
+@pytest.mark.parametrize("bank", ["tangent", "random"])
+def test_anchor_cache_is_exact_for_any_separable_bank(bank):
+    from moe_sdf.models import AnchorKernelLinearSDF, AnchorKernelRouter
+    torch.manual_seed(1)
+    points, normals = sphere_surface(50)
+    experts = TangentPlaneExperts() if bank == "tangent" else _make_random_separable()
+    router = AnchorKernelRouter(points[:10], hidden_dim=16, initial_locality=30.0)
+    queries = torch.randn(11, 3)
+    dense = MixtureSDF(experts, router)(queries, points, normals)
+    cached = AnchorKernelLinearSDF(router, experts)
+    cached.build_cache(points, normals)
+    assert torch.allclose(cached(queries), dense, atol=1e-5)
+
+
+def test_anchor_cache_rejects_non_separable_experts():
+    from moe_sdf.models import AnchorKernelLinearSDF, AnchorKernelRouter, ExpertBank
+
+    class Opaque(ExpertBank):
+        def forward(self, queries, expert_points, expert_normals):
+            return torch.zeros(len(queries), len(expert_points))
+
+    with pytest.raises(TypeError):
+        AnchorKernelLinearSDF(AnchorKernelRouter(torch.randn(4, 3)), Opaque())

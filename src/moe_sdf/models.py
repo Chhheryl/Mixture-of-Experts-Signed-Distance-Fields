@@ -26,15 +26,43 @@ class ExpertBank(nn.Module, ABC):
     def forward(self, queries: Tensor, expert_points: Tensor, expert_normals: Tensor) -> Tensor: ...
 
 
-class TangentPlaneExperts(ExpertBank):
+class SeparableExpertBank(ExpertBank):
+    """Experts whose values factor as ``v_j(x) = u(x)^T c_j`` (issue #1).
+
+    ``query_basis`` maps queries ``[B, 3]`` to ``[B, d]`` and depends on no expert;
+    ``expert_coefficients`` maps expert points/normals ``[K, 3]`` to ``[K, d]`` and
+    depends on no query. This factorization lets ``AnchorKernelLinearSDF`` cache
+    the attention-weighted sum exactly, with query cost independent of ``K``.
+    """
+    basis_dim: int
+
+    @abstractmethod
+    def query_basis(self, queries: Tensor) -> Tensor: ...
+
+    @abstractmethod
+    def expert_coefficients(self, expert_points: Tensor, expert_normals: Tensor) -> Tensor: ...
+
     def forward(self, queries, expert_points, expert_normals):
-        return ((queries[:, None] - expert_points[None]) * expert_normals[None]).sum(-1)
+        return self.query_basis(queries) @ \
+            self.expert_coefficients(expert_points, expert_normals).T
 
     def forward_selected(self, queries, expert_points, expert_normals, expert_indices):
         """Evaluate only the selected query/expert pairs, with indices [B, M]."""
-        points = expert_points[expert_indices]
-        normals = expert_normals[expert_indices]
-        return ((queries[:, None] - points) * normals).sum(-1)
+        coefficients = self.expert_coefficients(expert_points, expert_normals)[expert_indices]
+        return (coefficients * self.query_basis(queries)[:, None]).sum(-1)
+
+
+class TangentPlaneExperts(SeparableExpertBank):
+    """First-order experts ``n_j^T (x - p_j) = [x, 1]^T [n_j, -n_j^T p_j]`` (d = 4)."""
+    basis_dim = 4
+
+    def query_basis(self, queries):
+        return torch.cat([queries, torch.ones_like(queries[:, :1])], dim=-1)
+
+    def expert_coefficients(self, expert_points, expert_normals):
+        return torch.cat(
+            [expert_normals, -(expert_normals * expert_points).sum(-1, keepdim=True)], dim=-1
+        )
 
 
 class Router(nn.Module, ABC):
@@ -460,15 +488,23 @@ class AnchorKernelRouter(Router):
 
 
 class AnchorKernelLinearSDF(nn.Module):
-    """Exact K-independent inference for ``AnchorKernelRouter`` + tangent planes.
+    """Exact K-independent inference for ``AnchorKernelRouter`` + separable experts.
 
-    ``build_cache`` costs ``O(K R)`` once; each query then costs ``O(R)``
-    (anchor distances, query MLP and an ``R x 4`` product), independent of ``K``.
-    Rebuild the cache whenever router parameters or experts change.
+    With router features ``phi_q``/``phi_k`` and experts ``v_j(x) = u(x)^T c_j``,
+    the cache holds ``S = sum_j phi_k(p_j) c_j^T`` (``[R, d]``) and
+    ``z = sum_j phi_k(p_j)``; a query returns ``phi_q(x)^T S u(x) / phi_q(x)^T z``.
+    ``build_cache`` costs ``O(K R d)`` once; each query costs ``O(R d)`` plus the
+    cost of ``u(x)``, independent of ``K``. Rebuild the cache whenever router or
+    expert parameters, or the expert set, change.
     """
-    def __init__(self, router: AnchorKernelRouter):
+    def __init__(self, router: AnchorKernelRouter,
+                 experts: SeparableExpertBank | None = None):
         super().__init__()
+        experts = TangentPlaneExperts() if experts is None else experts
+        if not isinstance(experts, SeparableExpertBank):
+            raise TypeError("experts must be a SeparableExpertBank for an exact cache")
         self.router = router
+        self.experts = experts
         self.register_buffer("cached_key_offset", torch.empty(0), persistent=False)
         self.register_buffer("cached_key_sum", torch.empty(0), persistent=False)
         self.register_buffer("cached_key_value", torch.empty(0), persistent=False)
@@ -482,9 +518,7 @@ class AnchorKernelLinearSDF(nn.Module):
         key_logits = self.router.key_logits(expert_points)
         key_offset = key_logits.amax(0)
         key_features = torch.exp(key_logits - key_offset)
-        basis_coefficients = torch.cat(
-            [expert_normals, -(expert_normals * expert_points).sum(-1, keepdim=True)], dim=-1
-        )
+        basis_coefficients = self.experts.expert_coefficients(expert_points, expert_normals)
         self.cached_key_offset = key_offset
         self.cached_key_sum = key_features.sum(0)
         self.cached_key_value = key_features.T @ basis_coefficients
@@ -497,7 +531,7 @@ class AnchorKernelLinearSDF(nn.Module):
             raise ValueError("queries must have shape [B, 3]")
         shifted = self.router.query_logits(queries) + self.cached_key_offset
         query_features = torch.exp(shifted - shifted.amax(-1, keepdim=True))
-        basis = torch.cat([queries, torch.ones_like(queries[:, :1])], dim=-1)
+        basis = self.experts.query_basis(queries)
         numerator = ((query_features @ self.cached_key_value) * basis).sum(-1, keepdim=True)
         denominator = (query_features @ self.cached_key_sum).unsqueeze(-1)
         return numerator / denominator.clamp_min(torch.finfo(denominator.dtype).tiny)

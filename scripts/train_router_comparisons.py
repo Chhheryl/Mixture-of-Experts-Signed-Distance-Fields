@@ -26,10 +26,18 @@ from moe_sdf.models import (
     AnchorKernelLinearSDF,
     AnchorKernelRouter,
     SpatialCellRetriever,
+    SeparableExpertBank,
     TangentPlaneExperts,
     TopKRouter,
     UniformRouter,
 )
+
+
+# Expert banks selectable with --experts. Add a new bank here in one line; it must
+# subclass SeparableExpertBank for the exact anchor-kernel cache to be evaluated.
+EXPERT_BANKS = {
+    "tangent": TangentPlaneExperts,
+}
 
 
 def sphere_data(surface_count, train_count, validation_count, test_count, seed):
@@ -285,7 +293,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
                     SpatialCellRetriever(expert_points, args.cell_size, search_radius=1),
                     min(args.top_m, len(expert_points)),
                 )
-            model = MixtureSDF(TangentPlaneExperts(), router).to(args.device)
+            model = MixtureSDF(EXPERT_BANKS[args.experts](), router).to(args.device)
             prediction_fn = lambda query, m=model: m(query, expert_points, expert_normals)
 
         training_seconds, curve = train_variant(
@@ -310,13 +318,16 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         if torch.device(args.device).type == "cuda":
             rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
 
-        if name in ("learned", "anchor_kernel"):
+        cacheable = name == "anchor_kernel" and isinstance(model.experts, SeparableExpertBank)
+        elu_supported = name == "learned" and isinstance(model.experts, TangentPlaneExperts)
+        if cacheable or elu_supported:
             if name == "learned":
                 # Post-hoc elu+1 approximation of a trained softmax router.
                 linear = SeparableLinearAttentionSDF(model.router).to(args.device).eval()
             else:
                 # Exact cached evaluation of the kernel the router was trained with.
-                linear = AnchorKernelLinearSDF(model.router).to(args.device).eval()
+                linear = AnchorKernelLinearSDF(model.router, model.experts)
+                linear = linear.to(args.device).eval()
             cache_start = perf_counter()
             with torch.no_grad():
                 linear.build_cache(expert_points, expert_normals)
@@ -385,6 +396,8 @@ def main():
     parser.add_argument("--timing-warmup", type=int, default=5)
     parser.add_argument("--eval-interval", type=int, default=25)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--experts", choices=sorted(EXPERT_BANKS), default="tangent",
+                        help="expert bank used by every mixture-of-experts method")
     parser.add_argument("--shape-metrics", action="store_true",
                         help="add marching-cubes Chamfer/Hausdorff/normal/IoU metrics")
     parser.add_argument("--shape-resolution", type=int, default=128)
