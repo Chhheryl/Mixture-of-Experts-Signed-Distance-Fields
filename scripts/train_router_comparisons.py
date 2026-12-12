@@ -346,7 +346,8 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         training_seconds, curve = train_variant(
             name, model, prediction_fn, train_q, train_y, val_q, val_y,
             args.steps, args.batch_size,
-            args.learning_rate if name.startswith("global_mlp") else args.router_learning_rate,
+            args.learning_rate if name.startswith("global_mlp")
+            else args.method_learning_rates.get(name, args.router_learning_rate),
             args.eikonal_weight,
             args.eval_interval, args.seed,
             balance_fn=(lambda q, m=model: m.router(q, expert_points))
@@ -421,12 +422,15 @@ def main():
     parser.add_argument("--curves-output", type=Path,
                         default=Path("results/training_curves.csv"))
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
-    parser.add_argument("--steps", type=int, default=3000)
+    parser.add_argument("--steps", type=int, default=10_000)
     parser.add_argument("--batch-size", type=int, default=256)
-    parser.add_argument("--learning-rate", type=float, default=1e-3,
+    parser.add_argument("--learning-rate", type=float, default=3e-3,
                         help="Adam learning rate for the global MLP baseline")
     parser.add_argument("--router-learning-rate", type=float, default=1e-2,
                         help="Adam learning rate for router parameters")
+    parser.add_argument("--method-learning-rates", nargs="*", default=["distance_modulated=3e-2"],
+                        help="per-method router learning rates, as name=value; defaults "
+                             "come from validation tuning at 10k steps (results/tuning/)")
     parser.add_argument("--eikonal-weight", type=float, default=0.1)
     parser.add_argument("--surface-count", type=int, default=2048)
     parser.add_argument("--train-count", type=int, default=4096)
@@ -451,7 +455,7 @@ def main():
     parser.add_argument("--cell-size", type=float, default=0.15)
     parser.add_argument("--timing-repeats", type=int, default=5)
     parser.add_argument("--timing-warmup", type=int, default=5)
-    parser.add_argument("--eval-interval", type=int, default=25)
+    parser.add_argument("--eval-interval", type=int, default=100)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--small-mlp-hidden", type=int, default=8,
                         help="hidden width of global_mlp_small (8 gives 185 parameters)")
@@ -464,6 +468,10 @@ def main():
     parser.add_argument("--shape-iou-samples", type=int, default=100_000)
     parser.add_argument("--shape-extent", type=float, default=1.1)
     args = parser.parse_args()
+    args.method_learning_rates = {
+        key: float(value) for key, value in
+        (item.split("=", 1) for item in args.method_learning_rates)
+    }
     rows, linear_rows, curve_rows = [], [], []
     paths = args.mesh or [None]
     for path in paths:
