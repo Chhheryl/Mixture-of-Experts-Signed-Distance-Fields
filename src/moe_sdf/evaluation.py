@@ -57,7 +57,7 @@ class ShapeReference:
     """Ground truth for surface metrics, computed once per shape and reused.
 
     ``surface_points``/``surface_normals``: ``[N, 3]`` samples of the true surface.
-    ``iou_points``: ``[M, 3]`` uniform samples in ``[-extent, extent]^3``;
+    ``iou_points``: ``[M, 3]`` uniform samples in the padded surface bounding box;
     ``iou_inside``: ``[M]`` booleans, true where the reference SDF is negative.
     """
     surface_points: Tensor
@@ -84,11 +84,21 @@ class ShapeMetrics:
 
 def build_shape_reference(surface_points: Tensor, surface_normals: Tensor, sdf_fn,
                           extent: float = 1.1, iou_samples: int = 100_000,
-                          seed: int = 0) -> ShapeReference:
-    """Sample uniform IoU points and label them with the reference SDF (< 0 inside)."""
+                          seed: int = 0, chunk_size: int = 4096) -> ShapeReference:
+    """Sample uniform IoU points and label them with the reference SDF (< 0 inside).
+
+    Labels are computed in chunks because mesh distance queries (Trimesh) refuse
+    very large batches.
+    """
     generator = torch.Generator().manual_seed(seed)
-    iou_points = (torch.rand(iou_samples, 3, generator=generator) * 2 - 1) * extent
-    inside = sdf_fn(iou_points).reshape(-1) < 0
+    # Uniform samples in the shape's bounding box (padded by 5% per axis, clipped
+    # to the grid extent), so IoU stays informative for thin shapes.
+    low, high = surface_points.amin(0).cpu().float(), surface_points.amax(0).cpu().float()
+    pad = 0.05 * (high - low).clamp_min(1e-3)
+    low, high = (low - pad).clamp_min(-extent), (high + pad).clamp_max(extent)
+    iou_points = low + torch.rand(iou_samples, 3, generator=generator) * (high - low)
+    inside = torch.cat([sdf_fn(iou_points[start:start + chunk_size]).reshape(-1) < 0
+                        for start in range(0, iou_samples, chunk_size)])
     return ShapeReference(surface_points.detach().cpu().float(),
                           surface_normals.detach().cpu().float(),
                           iou_points, inside.cpu(), float(extent))
