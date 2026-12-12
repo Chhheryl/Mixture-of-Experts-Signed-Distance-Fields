@@ -132,7 +132,7 @@ prediction = model(queries, expert_points, expert_normals)  # [B, 1]
 
 ## AnchorKernelRouter and AnchorKernelLinearSDF (exact linear attention)
 
-Post-hoc linearization of a *trained* softmax router does not work: trained routers are sharp (scores up to ~255 on the sphere), so the elu+1 map misses exact attention by ~0.73 MAE, and FAVOR+ positive random features miss it by ~0.97 even with 4096 features (their variance grows like `exp(||q||^2)`). Instead, train with a kernel that factorizes by construction:
+Post-hoc linearization of a *trained* softmax router does not work: trained routers are sharp (scores up to ~255 on the sphere), so the elu+1 map misses exact attention by ~0.73 MAE, and FAVOR+ positive orthogonal random features miss it by 0.38 ± 0.14 (m=64) to 0.29 ± 0.15 (m=4096), about 10x the exact router's 0.031 test MAE (their variance grows like `exp(||q||^2)`). Reproduce with `python scripts/diagnose_linearization.py` (`results/linearization_diagnostic.csv`, 3 seeds; an earlier figure of ~0.97 came from a flawed scratch implementation). Instead, train with a kernel that factorizes by construction:
 
 \[
 \kappa(x,p_j)=\sum_{r=1}^{R}\exp\!\big(-\beta_r\lVert x-c_r\rVert^2+a_r(x)\big)\,
