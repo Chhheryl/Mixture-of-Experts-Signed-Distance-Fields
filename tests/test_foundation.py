@@ -315,3 +315,36 @@ def test_anchor_kernel_linear_cache_matches_dense_router():
     assert torch.allclose(cached.detach(), dense, atol=1e-5)
     cached.square().mean().backward()
     assert queries.grad is not None and torch.isfinite(queries.grad).all()
+
+
+def _sphere_reference(count=20_000, seed=0):
+    from moe_sdf.evaluation import build_shape_reference
+    generator = torch.Generator().manual_seed(seed)
+    points = torch.nn.functional.normalize(torch.randn(count, 3, generator=generator), dim=-1)
+    return build_shape_reference(points, points.clone(), lambda q: q.norm(dim=-1) - 1.0,
+                                 extent=1.1, iou_samples=50_000, seed=seed)
+
+
+def test_surface_metrics_on_exact_sphere():
+    from moe_sdf.evaluation import surface_metrics
+    reference = _sphere_reference()
+    metrics = surface_metrics(lambda q: q.norm(dim=-1, keepdim=True) - 1.0, reference,
+                              resolution=64)
+    assert metrics.surface_found
+    # 20k random samples on area 4*pi give a sampling floor of ~0.0125.
+    assert metrics.chamfer_l1 < 0.015
+    assert metrics.hausdorff < 0.05
+    assert metrics.normal_consistency > 0.99
+    assert metrics.iou > 0.98
+
+
+def test_surface_metrics_detect_wrong_radius_and_missing_surface():
+    from moe_sdf.evaluation import surface_metrics
+    reference = _sphere_reference()
+    shrunk = surface_metrics(lambda q: q.norm(dim=-1, keepdim=True) - 0.8, reference,
+                             resolution=48)
+    assert abs(shrunk.chamfer_l1 - 0.2) < 0.02
+    assert abs(shrunk.iou - 0.512) < 0.02  # (0.8)^3
+    empty = surface_metrics(lambda q: torch.ones(len(q), 1), reference, resolution=16)
+    assert not empty.surface_found
+    assert math.isnan(empty.chamfer_l1) and empty.iou == 0.0

@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 from moe_sdf.data import load_mesh_samples, sample_queries, select_experts
-from moe_sdf.evaluation import evaluate
+from moe_sdf.evaluation import build_shape_reference, evaluate, surface_metrics
 from moe_sdf.models import (
     DistanceModulatedRouter,
     DistanceRouter,
@@ -192,7 +192,32 @@ def write_rows(path, rows):
         writer.writerows(rows)
 
 
-def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
+def shape_reference(path, args):
+    """Fixed-seed true-surface samples and IoU labels, shared by every method."""
+    if path:
+        points, normals, sdf, _ = load_mesh_samples(path, args.shape_surface_samples,
+                                                    seed=10_000 + args.seed)
+    else:
+        generator = torch.Generator().manual_seed(10_000 + args.seed)
+        points = F.normalize(torch.randn(args.shape_surface_samples, 3,
+                                         generator=generator), dim=-1)
+        normals = points.clone()
+        sdf = lambda query: query.norm(dim=-1) - 1.0
+    return build_shape_reference(points, normals, sdf, extent=args.shape_extent,
+                                 iou_samples=args.shape_iou_samples,
+                                 seed=20_000 + args.seed)
+
+
+def add_shape_metrics(row, prediction_fn, args, reference):
+    if reference is None:
+        return
+    metrics = surface_metrics(prediction_fn, reference,
+                              resolution=args.shape_resolution,
+                              seed=30_000 + args.seed, device=args.device)
+    row.update({f"shape_{key}": value for key, value in metrics.as_dict().items()})
+
+
+def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, reference=None):
     points, normals, sdf_fn, train_q, val_q, test_q = data
     train_y = sdf_fn(train_q).reshape(-1, 1)
     val_y = sdf_fn(val_q).reshape(-1, 1)
@@ -281,6 +306,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
                        args.timing_repeats, args.timing_warmup,
                        training_seconds, None)
         rows[-1]["run_config"] = str(run_config_path)
+        add_shape_metrics(rows[-1], prediction_fn, args, reference)
         if torch.device(args.device).type == "cuda":
             rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
 
@@ -315,6 +341,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows):
                 "approx_mae_vs_exact": (linear_y - exact_y).abs().mean().item(),
                 "approx_rmse_vs_exact": (linear_y - exact_y).square().mean().sqrt().item(),
             })
+            add_shape_metrics(linear_rows[-1], linear_fn, args, reference)
 
 
 def main():
@@ -358,6 +385,12 @@ def main():
     parser.add_argument("--timing-warmup", type=int, default=5)
     parser.add_argument("--eval-interval", type=int, default=25)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--shape-metrics", action="store_true",
+                        help="add marching-cubes Chamfer/Hausdorff/normal/IoU metrics")
+    parser.add_argument("--shape-resolution", type=int, default=128)
+    parser.add_argument("--shape-surface-samples", type=int, default=30_000)
+    parser.add_argument("--shape-iou-samples", type=int, default=100_000)
+    parser.add_argument("--shape-extent", type=float, default=1.1)
     args = parser.parse_args()
     rows, linear_rows, curve_rows = [], [], []
     paths = args.mesh or [None]
@@ -371,7 +404,8 @@ def main():
             else:
                 data = sphere_data(args.surface_count, args.train_count,
                                    args.validation_count, args.test_count, seed)
-            run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows)
+            reference = shape_reference(path, args) if args.shape_metrics else None
+            run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, reference)
     write_rows(args.output, rows)
     write_rows(args.linear_output, linear_rows)
     write_rows(args.curves_output, curve_rows)
