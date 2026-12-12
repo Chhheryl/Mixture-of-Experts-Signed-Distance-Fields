@@ -21,7 +21,7 @@ The proposed values of `top_m` are `4`, `8`, `16`, `32`, and `64`; `top_m` must 
 `KDTreeRetriever` and `SpatialCellRetriever` retrieve candidate expert indices before routing. Both are built once from the expert locations, then queried for each batch. They can be paired with `RetrievedRouter(base_router, retriever, candidate_count)`. That router scores only the retrieved candidates, normalizes their weights, and scatters them into the dense `[B, K]` contract. `MixtureSDF` consumes the compact indices and evaluates only those experts when supported.
 
 - `KDTreeRetriever(expert_points)` uses SciPy's CPU `cKDTree` to retrieve exact nearest candidates. Retrieval transfers query coordinates to CPU, so end-to-end latency must include that overhead.
-- `SpatialCellRetriever(expert_points, cell_size)` bins expert coordinates into a uniform grid. By default it visits occupied cells by their lower-bound distance and returns exact nearest candidates. Setting `search_radius` limits lookup to a local cell neighborhood for faster approximate retrieval; if that neighborhood has too few experts, it falls back to exact search. The `cell_size` and radius trade index size and retrieval work against candidate locality.
+- `SpatialCellRetriever(expert_points, cell_size)` bins expert coordinates into a uniform grid. By default it visits occupied cells by their lower-bound distance and returns exact nearest candidates. Setting `search_radius` limits lookup to a local cell neighborhood for faster approximate retrieval; if that neighborhood has too few experts, it falls back to exact search. The `cell_size` and radius trade index size and retrieval work against candidate locality. In the current pure-Python implementation it costs 0.5–1.3 s per 4,096-query call (`results/timing/latency_idle.csv`), so it is no longer a default method in `train_router_comparisons.py`; use `KDTreeRetriever`, which returns the same candidates.
 
 The exact mode returns the nearest `candidate_count` experts. Fixed-radius mode returns the nearest candidates within its neighborhood and may differ from global nearest neighbors. Both modes use an index built from fixed expert locations; rebuild it if locations change. Unlike top-`m` over dense scores, candidate retrieval can avoid scoring all `K` experts; its index construction and query overhead must be measured separately from expert evaluation.
 
@@ -123,7 +123,7 @@ model = MixtureSDF(
     TangentPlaneExperts(),
     RetrievedRouter(
         DistanceModulatedRouter(feature_dim=32, modulation_strength=0.5),
-        SpatialCellRetriever(expert_points, cell_size=0.1),
+        KDTreeRetriever(expert_points),
         candidate_count=8,
     ),
 )
@@ -147,3 +147,19 @@ Sphere, K=64, R=256, 3 seeds: MAE 0.041 vs. 0.031 for the exact softmax router; 
 ### Collapse and load balancing
 
 Without regularization, the anchor kernel occasionally collapses onto a single expert (2 of 39 runs; e.g. Thingi 61792 seed 2: entropy 0.007, 95% dead experts, MAE 0.58). Training therefore adds `balance_weight * (K * sum_j u_j^2 - 1)`, where `u_j` is the batch-mean weight of expert `j`; the penalty is 0 for uniform usage. The default `--balance-weight 0.1` is applied only to `--balance-methods` (default `anchor_kernel`). On the 10-mesh Thingi subset (3 seeds) it changes anchor-kernel MAE from 0.0448 ± 0.103 (max 0.58) to 0.0251 ± 0.017 (max 0.086) with no dead experts; on the sphere R sweep it removes the R=64 collapse (0.365 ± 0.54 to 0.044 ± 0.002). Initializing anchors at expert locations (`--anchor-init experts`) also avoided collapse in single runs but left 5–19% dead experts and was worse when combined with balancing.
+
+## Separable expert banks (issue #1)
+
+`SeparableExpertBank(ExpertBank)` is the proposed interface for learned expert corrections: `query_basis(queries) -> [B, d]` depends only on the query, `expert_coefficients(points, normals) -> [K, d]` depends only on the expert, and `forward` / `forward_selected` are built from them, so the `[B, K]` contract is unchanged. `TangentPlaneExperts` implements it with `u = [x, 1]`, `c_j = [n_j, -n_j^T p_j]` (d = 4). `AnchorKernelLinearSDF(router, experts)` accepts any separable bank and stays exact (tested for tangent planes and a random d = 24 bank); it raises `TypeError` for a non-separable bank. Add a new bank to `EXPERT_BANKS` in `train_router_comparisons.py` and select it with `--experts`.
+
+## Anchor-kernel variants
+
+`train_router_comparisons.py` also offers `--anchor-init {surface, experts, fps}`, `--anchors-per-expert` (R = ratio · K) and the method `anchor_kernel_distill`, which first trains the exact softmax router and then adds `--distill-weight · KL(teacher || student)`. On the sphere, distillation lowers anchor-kernel MAE from 0.026 to 0.0095 at K = 512, but on Thingi it raises it from 0.018 to 0.06–0.07 because the softmax teacher is worse there. Farthest-point anchors and R = 2K are within noise. The defaults are unchanged; see `docs/report_router_section.md`, Sec. 7.
+
+## Surface metrics
+
+`--shape-metrics` adds marching-cubes Chamfer-L1/L2, Hausdorff, normal consistency and volumetric IoU (`moe_sdf.evaluation.surface_metrics`). The reference surface samples and IoU labels are built once per shape and seed and shared by every method. Chamfer distances include a sampling floor (about 0.0125 for 20k points on the unit sphere), so compare methods only at equal settings.
+
+## Distances and second-order gradients
+
+Distance-based routers use `squared_distances`, not `torch.cdist(...).square()`. Eikonal training differentiates through the router weights with respect to the query; `cdist`'s backward divides by the distance, and its double backward returned NaN when a query came close to an anchor or expert. This crashed 3 of 42 anchor-gap jobs.
