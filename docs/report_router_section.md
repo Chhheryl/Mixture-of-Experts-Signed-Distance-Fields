@@ -5,8 +5,11 @@
 surface samples (the reference sampler in `moe_sdf.data.select_experts`). The
 learned expert corrections `MLP_j(x)` and better expert sampling are Person A's
 part (issue #1) and are not included. Unless stated otherwise: K = 64 experts,
-3,000 Adam steps, batch 256, Eikonal weight 0.1, router learning rate 1e-2,
-global-MLP learning rate 1e-3, 3 seeds. MAE is mean absolute SDF error on
+batch 256, Eikonal weight 0.1, 3 seeds. The **final Thingi10K comparison
+(Sec. 5)** uses 10,000 Adam steps for every method, global-MLP learning rate
+3e-3, router learning rate 1e-2 (3e-2 for the distance-modulated router), all
+chosen on validation MAE (Sec. 9). The development experiments (Secs. 2–4, 6–8)
+use the earlier 3,000-step protocol with global-MLP learning rate 1e-3. MAE is mean absolute SDF error on
 held-out queries (70% near-surface, 30% uniform in [−1.1, 1.1]³).
 
 ## 1. Routers
@@ -115,56 +118,57 @@ expert: 2 of 39 runs (Thingi 61792 seed 2: entropy 0.007, 95% dead experts, MAE
 
 ## 5. Thingi10K subset results
 
-10 watertight Thingi10K meshes (`data/thingi10k_subset/manifest.csv`), 3 seeds:
+10 watertight Thingi10K meshes (`data/thingi10k_subset/manifest.csv`), 3 seeds,
+10,000 steps for every method (`results/thingi10k_subset/final_10k.csv`;
+cached linear models in `final_10k_linear.csv`). Surface metrics: marching cubes
+on a 128³ grid over [−1.1, 1.1]³, 30,000 surface samples per shape, IoU on
+100,000 uniform points in each shape's padded bounding box. Chamfer-L1 is the
+symmetric mean nearest-neighbor distance; normal consistency is the mean |cos|
+to the nearest neighbor's normal.
 
-| Method | Params | MAE | Std | RMSE | Eikonal | Dead experts |
-|---|---|---|---|---|---|---|
-| Global MLP | 33,665 | **0.0092** | 0.0044 | 0.0131 | 0.067 | — |
-| Anchor kernel (w = 0.1) | 34,816 | 0.0251 | 0.0173 | 0.0475 | 0.167 | 0% |
-| Distance-modulated | 257 | 0.0684 | 0.0232 | 0.1158 | 0.260 | 18% |
-| Learned | 256 | 0.0859 | 0.0289 | 0.1350 | 0.248 | 26% |
-| Top-m learned (m = 16) | 256 | 0.0909 | 0.0328 | 0.1459 | 0.229 | 31% |
-| KD-tree learned (m = 16) | 256 | 0.0953 | 0.0290 | 0.1602 | 0.203 | 6% |
-| Distance | 0 | 0.1341 | 0.0270 | 0.2125 | 0.484 | 0% |
-| Uniform | 0 | 0.3413 | 0.1088 | 0.4431 | 0.888 | 0% |
-
-Sources: `results/thingi10k_subset/anchor_v1.csv` (all methods except the
-anchor kernel) and `anchor_bal1.csv` (anchor kernel with w = 0.1).
-
-The anchor kernel is the best mixture of experts, but the global MLP still
-wins by about 3×. With flat tangent-plane experts, this gap is expected.
-
-### Surface quality
-
-Marching cubes on a 128³ grid over [−1.1, 1.1]³; 30,000 surface samples per
-shape; IoU on 100,000 uniform points in each shape's padded bounding box
-(`results/thingi10k_subset/shape_v1.csv`, 10 meshes × 3 seeds). Chamfer-L1 is
-the symmetric mean nearest-neighbor distance. Normal consistency is the mean
-|cos| to the nearest neighbor's normal.
-
-| Method | MAE | Chamfer-L1 | Hausdorff | Normal consistency | IoU |
-|---|---|---|---|---|---|
-| Global MLP | **0.0092** | **0.016** ± 0.008 | **0.117** | **0.853** | **0.718** |
-| Anchor kernel | 0.0260 | 0.035 ± 0.038 | 0.307 | 0.809 | 0.660 |
-| Distance-modulated | 0.0675 | 0.113 ± 0.038 | 0.779 | 0.563 | 0.399 |
-| Top-m learned | 0.0908 | 0.136 ± 0.053 | 0.785 | 0.570 | 0.377 |
-| Learned | 0.0874 | 0.138 ± 0.045 | 0.825 | 0.555 | 0.388 |
-| KD-tree learned | 0.0959 | 0.153 ± 0.050 | 0.970 | 0.551 | 0.402 |
-| Distance | 0.1341 | 0.208 ± 0.058 | 1.005 | 0.639 | 0.403 |
-| Uniform | 0.3413 | 0.704* | 1.509* | 0.570* | 0.311 |
+| Method | Params | MAE | Std | RMSE | Eikonal | Dead experts | Chamfer-L1 | Hausdorff | Normal cons. | IoU |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Global MLP | 33,665 | **0.0075** | 0.0036 | **0.0105** | **0.060** | — | **0.014** ± 0.006 | **0.103** | **0.862** | **0.748** |
+| Anchor kernel (w = 0.1) | 34,816 | 0.0194 | 0.0100 | 0.0366 | 0.137 | 0% | 0.030 ± 0.023 | 0.262 | 0.812 | 0.679 |
+| Global MLP, small (width 8) | 185 | 0.0233 | 0.0094 | 0.0392 | 0.118 | — | 0.046 ± 0.027 | 0.366 | 0.685 | 0.542 |
+| Distance-modulated | 257 | 0.0622 | 0.0279 | 0.1130 | 0.231 | 28% | 0.107 ± 0.048 | 0.800 | 0.548 | 0.427 |
+| Learned | 256 | 0.0862 | 0.0288 | 0.1365 | 0.250 | 24% | 0.135 ± 0.043 | 0.813 | 0.555 | 0.388 |
+| Top-m learned (m = 16) | 256 | 0.0902 | 0.0345 | 0.1453 | 0.221 | 35% | 0.136 ± 0.054 | 0.783 | 0.565 | 0.372 |
+| KD-tree learned (m = 16) | 256 | 0.0946 | 0.0291 | 0.1589 | 0.199 | 6% | 0.150 ± 0.048 | 0.957 | 0.553 | 0.404 |
+| Distance | 0 | 0.1341 | 0.0270 | 0.2125 | 0.484 | 0% | 0.208 ± 0.058 | 1.005 | 0.639 | 0.403 |
+| Uniform | 0 | 0.3413 | 0.1088 | 0.4431 | 0.888 | 0% | 0.704* | 1.509* | 0.570* | 0.311 |
 
 \*The uniform router produced no zero crossing in 17 of 30 runs; its surface
 metrics average only the 13 runs with a surface.
 
-The surface metrics rank the methods the same way as MAE. The anchor kernel
-comes close to the global MLP in IoU on most meshes (for example 0.93 vs 0.95
-on 133991, 0.91 vs 0.93 on 34785), and the cached version gives identical
-surfaces. Two meshes are hard for every method: 295746 is flat (14% thickness)
-and 61792 is a thin-walled shell (0.8% of its bounding box is inside), with
-global-MLP IoU of 0.20 and 0.09.
+**Cached linear attention.** The anchor kernel's K-independent cache matches
+its exact model to at most 6e-8 MAE, so it gives the same accuracy and the same
+surfaces (MAE 0.0194, IoU 0.679). The post-hoc elu+1 cache of the learned
+softmax router reaches MAE 0.331 (gap to exact up to 0.40), worse than the
+distance router.
 
-**Reproducibility.** This run repeats the configuration of Table 5 after a
-refactor that computes tangent planes as a matrix product. The global MLP and
+**Findings.**
+- The anchor kernel is the best mixture of experts on every metric, but the
+  global MLP, at almost the same parameter count, still wins on all 10 meshes,
+  by 1.4–5.3× in MAE (median about 2×). With flat tangent-plane experts this
+  gap is expected.
+- The longer budget helped the models with many parameters most: global MLP
+  0.0092 → 0.0075, anchor kernel 0.0251 → 0.0194. The 256-parameter routers
+  barely moved (learned 0.0859 → 0.0862, distance-modulated 0.0684 → 0.0622).
+  They are limited by capacity, not training: the 185-parameter small MLP beats
+  all of them.
+- The surface metrics rank the methods the same way as MAE. In IoU the anchor
+  kernel is within 0.02–0.06 of the global MLP on 5 meshes (for example 0.95 vs
+  0.97 on 133991, 0.94 vs 0.96 on 34785 and 73464). Two meshes are hard for
+  every method: 295746 is flat (14% thickness) and 61792 is a thin-walled shell
+  (0.8% of its bounding box is inside), with global-MLP IoU of 0.27 and 0.14.
+
+The 3,000-step results are kept for reference in `anchor_v1.csv`,
+`anchor_bal1.csv` and `shape_v1.csv` (same ranking; global MLP 0.0092, anchor
+kernel 0.0251).
+
+**Reproducibility.** `shape_v1.csv` repeated the 3,000-step configuration
+after a refactor that computes tangent planes as a matrix product. The global MLP and
 the parameter-free routers reproduce exactly. Individual learned-router runs
 differ by up to 0.03 MAE, because training amplifies floating-point rounding
 differences, but method means change by only 0.001–0.004. Compare learned
@@ -267,14 +271,19 @@ The global MLP was tuned on validation MAE (3 Thingi meshes, seed 0,
 | 3,000 | 0.0139 | **0.0096** | 0.0098 |
 | 10,000 | 0.0077 | 0.0069 | **0.0068** |
 
-At the 3,000-step budget used throughout, the default learning rate (1e-3) is
-already the best. With 10,000 steps the baseline improves by another 30%, so
-the final comparison should give **all** methods the longer budget. A
-parameter-matched 185-parameter MLP (`global_mlp_small`, width 8) has test MAE
-0.0318 at 3,000 steps / lr 1e-3. On the same 3 meshes and budget, the
-256-parameter learned and distance-modulated routers with flat experts reach
-0.075 and 0.062, so a tiny MLP beats them; their few parameters do far less
-work than the anchor kernel's (0.020 on those meshes).
+At 3,000 steps the old default learning rate (1e-3) was already the best. With
+10,000 steps the baseline improves by another 30%, so the final comparison
+(Sec. 5) gives **all** methods 10,000 steps, with the global MLP at lr 3e-3.
+The router learning rate was checked at the same budget (3 meshes, seed 0,
+validation MAE, `results/tuning/router_lr*_s10000*`): 1e-2 remains best for
+the anchor kernel, the learned router is insensitive to it, and the
+distance-modulated router does best at 3e-2, which is now its default
+(`--method-learning-rates`).
+
+A parameter-matched 185-parameter MLP (`global_mlp_small`, width 8) reaches
+test MAE 0.0233 in the final comparison, better than the 256-parameter learned
+and distance-modulated routers with flat experts (0.086 and 0.062). Their few
+parameters do far less work than the anchor kernel's.
 
 ## 10. Numerical bug fixed during this work
 
@@ -291,7 +300,6 @@ numerically equivalent wherever they didn't produce NaN.
 - Every MoE result uses flat experts. The gap to the global MLP is expected to
   shrink with Person A's separable corrections (issue #1); the cache stays exact
   for any `SeparableExpertBank`.
-- The final protocol should use 10,000 steps for every method (Sec. 9).
 - ShapeNet is not evaluated yet. The preparation pipeline
   (`scripts/prepare_shapenet.py`, winding-number watertighting) is ready, but
   the download failed and must be redone.
