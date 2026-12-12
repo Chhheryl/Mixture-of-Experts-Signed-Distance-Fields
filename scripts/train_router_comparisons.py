@@ -364,9 +364,12 @@ def main():
     parser.add_argument("--mesh", type=Path, nargs="*", default=[])
     parser.add_argument("--output", type=Path, default=Path("results/trained_router_comparison.csv"))
     parser.add_argument("--experiment-name", default="router_comparison")
+    # spatial_cells_learned is still available but not a default: it costs
+    # 0.5-1.3 s per call (results/timing/latency_idle.csv); kdtree_learned
+    # gives the same candidates.
     parser.add_argument("--methods", nargs="+", default=[
-        "global_mlp", "uniform", "distance", "learned", "distance_modulated", "anchor_kernel",
-        "top_m_learned", "kdtree_learned", "spatial_cells_learned",
+        "global_mlp", "global_mlp_small", "uniform", "distance", "learned",
+        "distance_modulated", "anchor_kernel", "top_m_learned", "kdtree_learned",
     ])
     parser.add_argument("--linear-output", type=Path,
                         default=Path("results/trained_linear_attention.csv"))
