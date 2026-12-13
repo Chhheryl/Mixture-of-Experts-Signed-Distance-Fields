@@ -1,0 +1,45 @@
+{
+  "run": "ablation_torus_A0_seed0",
+  "time": "2026-12-09 17:46:22",
+  "config": {
+    "steps": 2000,
+    "batch_size": 8192,
+    "lr": 0.001,
+    "eikonal_weight": 0.1,
+    "eval_every": 200,
+    "object": "torus",
+    "variant": "A0 geometry only",
+    "seed": 0,
+    "sampler": "uniform",
+    "K": 64,
+    "T": 0.003
+  },
+  "metrics": {
+    "mae": 0.03569379076361656,
+    "rmse": 0.05791105329990387,
+    "eikonal_error": 0.1565544605255127,
+    "latency_ms": 11.96650830024737,
+    "parameter_count": 0,
+    "mae_near": 0.029855797067284584,
+    "mae_far": 0.04797495901584625,
+    "rmse_near": 0.04399428889155388,
+    "peak_memory_mb": NaN,
+    "latency_median_ms": 3.521041000567493,
+    "latency_p95_ms": 4.8065954995763605,
+    "throughput_qps": 1163292.332960576,
+    "latency_batch": 4096,
+    "chamfer_l1": 0.038605785708387165,
+    "fscore@0.01": 0.28597195672544506,
+    "fscore@0.02": 0.46116456713734205,
+    "normal_consistency": 0.8404263715586668,
+    "recon_faces": 110792,
+    "recon_watertight": false,
+    "train_seconds": 0.0
+  },
+  "env": {
+    "torch": "2.9.1",
+    "device": "cpu",
+    "threads": 4
+  },
+  "history": []
+}

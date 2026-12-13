@@ -1,0 +1,117 @@
+{
+  "run": "E0_baseline_torus",
+  "time": "2026-12-08 23:10:52",
+  "config": {
+    "model": "SDFMLP",
+    "hidden_dim": 128,
+    "hidden_layers": 3,
+    "beta": 100.0,
+    "steps": 2000,
+    "batch_size": 8192,
+    "lr": 0.001,
+    "eikonal_weight": 0.1,
+    "eval_every": 200,
+    "seed": 0,
+    "object": "torus",
+    "data": "/Users/iandickinson/IEOR 4540/data/meshes/torus.obj"
+  },
+  "metrics": {
+    "mae": 0.004739104304462671,
+    "rmse": 0.005910093430429697,
+    "eikonal_error": 0.03119776025414467,
+    "latency_ms": 25.73976250132546,
+    "parameter_count": 33665,
+    "mae_near": 0.004269922152161598,
+    "mae_far": 0.005726106930524111,
+    "rmse_near": 0.004883874207735062,
+    "peak_memory_mb": NaN,
+    "latency_median_ms": 5.783375003375113,
+    "latency_p95_ms": 6.549806063412688,
+    "throughput_qps": 708236.9719427878,
+    "latency_batch": 4096,
+    "chamfer_l1": 0.0042574567334519725,
+    "fscore@0.01": 0.9919997479838711,
+    "fscore@0.02": 1.0,
+    "normal_consistency": 0.9976029639058693,
+    "recon_faces": 79480,
+    "recon_watertight": true,
+    "train_seconds": 95.15325829200447
+  },
+  "env": {
+    "torch": "2.9.1",
+    "device": "cpu",
+    "threads": 4
+  },
+  "history": [
+    {
+      "step": 200,
+      "train_total": 0.014536036178469658,
+      "train_l1": 0.013130094856023788,
+      "train_eikonal": 0.014059416949748993,
+      "val_mae": 0.019612956792116165
+    },
+    {
+      "step": 400,
+      "train_total": 0.008143753744661808,
+      "train_l1": 0.007528016343712807,
+      "train_eikonal": 0.006157375872135162,
+      "val_mae": 0.00999411754310131
+    },
+    {
+      "step": 600,
+      "train_total": 0.007790961768478155,
+      "train_l1": 0.00734303891658783,
+      "train_eikonal": 0.0044792271219193935,
+      "val_mae": 0.007781535387039185
+    },
+    {
+      "step": 800,
+      "train_total": 0.006204478442668915,
+      "train_l1": 0.00586711848154664,
+      "train_eikonal": 0.003373598214238882,
+      "val_mae": 0.007227535825222731
+    },
+    {
+      "step": 1000,
+      "train_total": 0.00567763252183795,
+      "train_l1": 0.005405811592936516,
+      "train_eikonal": 0.002718209056183696,
+      "val_mae": 0.006226075813174248
+    },
+    {
+      "step": 1200,
+      "train_total": 0.005423072725534439,
+      "train_l1": 0.005164367146790028,
+      "train_eikonal": 0.002587057650089264,
+      "val_mae": 0.005889668595045805
+    },
+    {
+      "step": 1400,
+      "train_total": 0.005195054225623608,
+      "train_l1": 0.004952536895871162,
+      "train_eikonal": 0.0024251712020486593,
+      "val_mae": 0.005694154184311628
+    },
+    {
+      "step": 1600,
+      "train_total": 0.0045550307258963585,
+      "train_l1": 0.004344691522419453,
+      "train_eikonal": 0.00210339087061584,
+      "val_mae": 0.005530448164790869
+    },
+    {
+      "step": 1800,
+      "train_total": 0.005240162834525108,
+      "train_l1": 0.00505711929872632,
+      "train_eikonal": 0.0018304376862943172,
+      "val_mae": 0.004685911349952221
+    },
+    {
+      "step": 2000,
+      "train_total": 0.004260624758899212,
+      "train_l1": 0.004070478957146406,
+      "train_eikonal": 0.001901459414511919,
+      "val_mae": 0.005237200763076544
+    }
+  ]
+}

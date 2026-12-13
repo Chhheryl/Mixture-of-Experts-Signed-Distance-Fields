@@ -1,0 +1,45 @@
+{
+  "run": "ablation_sphere_A0_seed0",
+  "time": "2026-12-09 16:47:57",
+  "config": {
+    "steps": 2000,
+    "batch_size": 8192,
+    "lr": 0.001,
+    "eikonal_weight": 0.1,
+    "eval_every": 200,
+    "object": "sphere",
+    "variant": "A0 geometry only",
+    "seed": 0,
+    "sampler": "uniform",
+    "K": 64,
+    "T": 0.0001
+  },
+  "metrics": {
+    "mae": 0.030303968116641045,
+    "rmse": 0.04043637961149216,
+    "eikonal_error": 0.005101323127746582,
+    "latency_ms": 12.083016700125881,
+    "parameter_count": 0,
+    "mae_near": 0.02957296185195446,
+    "mae_far": 0.03187424689531326,
+    "rmse_near": 0.03902672603726387,
+    "peak_memory_mb": NaN,
+    "latency_median_ms": 2.4816875002215966,
+    "latency_p95_ms": 2.945291300511598,
+    "throughput_qps": 1650489.8379164408,
+    "latency_batch": 4096,
+    "chamfer_l1": 0.03157488505714108,
+    "fscore@0.01": 0.25987722601095,
+    "fscore@0.02": 0.444673131562693,
+    "normal_consistency": 0.9693506267122247,
+    "recon_faces": 137776,
+    "recon_watertight": true,
+    "train_seconds": 0.0
+  },
+  "env": {
+    "torch": "2.9.1",
+    "device": "cpu",
+    "threads": 4
+  },
+  "history": []
+}
