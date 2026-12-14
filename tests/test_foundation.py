@@ -487,3 +487,37 @@ def test_person_a_separable_experts_are_cached_exactly():
     cached = AnchorKernelLinearSDF(router, experts)
     cached.build_cache(points, normals)
     assert torch.allclose(cached(queries), dense, atol=1e-5)
+
+
+@pytest.mark.parametrize("variant", ["a1", "a2"])
+def test_person_a_forward_selected_matches_dense(variant):
+    """A1/A2 forward_selected equals forward().gather, with finite second-order grads."""
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for path in (str(root), str(root / "scripts")):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    pytest.importorskip("person_a")
+    import torch.nn.functional as F
+    import person_a_experts
+
+    torch.manual_seed(0)
+    K, m = 24, 5
+    points = F.normalize(torch.randn(K, 3), dim=-1) * 0.5
+    normals = F.normalize(points, dim=-1)
+    if variant == "a1":
+        bank = person_a_experts.SelectedIndependentExperts(K)
+    else:
+        bank = person_a_experts.SelectedSharedConditionalExperts(torch.rand(K) * 0.3, hidden=16)
+    with torch.no_grad():  # make the zero-initialised corrections non-zero
+        for parameter in bank.parameters():
+            parameter.add_(0.1 * torch.randn_like(parameter))
+    queries = (torch.rand(40, 3) * 2 - 1).requires_grad_(True)
+    indices = torch.stack([torch.randperm(K)[:m] for _ in range(len(queries))])
+    selected = bank.forward_selected(queries, points, normals, indices)
+    dense = bank(queries, points, normals).gather(1, indices)
+    assert torch.allclose(selected, dense, atol=1e-5)
+    gradient = torch.autograd.grad(selected.sum(), queries, create_graph=True)[0]
+    gradient.norm(dim=-1).sum().backward()
+    assert all(torch.isfinite(p.grad).all() for p in bank.parameters() if p.grad is not None)

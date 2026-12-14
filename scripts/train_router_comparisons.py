@@ -47,10 +47,18 @@ def _person_a():
     return person_a
 
 
+def _person_a_experts():
+    _person_a()
+    import person_a_experts
+    return person_a_experts
+
+
 EXPERT_BANKS = {
     "tangent": lambda K, curvature, args: TangentPlaneExperts(),
-    "a1": lambda K, curvature, args: _person_a().IndependentExperts(K),
-    "a2": lambda K, curvature, args: _person_a().SharedConditionalExperts(
+    # a1/a2 subclasses add forward_selected for top-m / retrieval routers
+    # (scripts/person_a_experts.py); forward and parameters are Person A's.
+    "a1": lambda K, curvature, args: _person_a_experts().SelectedIndependentExperts(K),
+    "a2": lambda K, curvature, args: _person_a_experts().SelectedSharedConditionalExperts(
         curvature, hidden=args.a2_hidden),
     "a3": lambda K, curvature, args: FactorizedExperts(_person_a().SeparableExperts(K), K),
 }
@@ -207,7 +215,7 @@ def source_hashes():
     root = Path(__file__).resolve().parents[1]
     names = ["scripts/train_router_comparisons.py", "src/moe_sdf/models.py",
              "src/moe_sdf/evaluation.py", "src/moe_sdf/data.py", "pyproject.toml",
-             "person_a.py"]
+             "person_a.py", "scripts/person_a_experts.py"]
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
             for name in names}
 
