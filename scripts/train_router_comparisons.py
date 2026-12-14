@@ -56,6 +56,12 @@ EXPERT_BANKS = {
 }
 NEEDS_CURVATURE = {"a2"}
 
+# Expert placement (--expert-sampler). "reference" is the shared uniform sampler
+# in moe_sdf.data.select_experts used by all earlier results; the others are
+# Person A's samplers from person_a.SAMPLERS.
+EXPERT_SAMPLERS = ("reference", "uniform", "fps", "kmeans", "curvature", "curv_fps")
+CURVATURE_SAMPLERS = {"curvature", "curv_fps"}
+
 
 def sphere_data(surface_count, train_count, validation_count, test_count, seed):
     generator = torch.Generator().manual_seed(seed)
@@ -277,10 +283,24 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
     train_y = sdf_fn(train_q).reshape(-1, 1)
     val_y = sdf_fn(val_q).reshape(-1, 1)
     test_y = sdf_fn(test_q).reshape(-1, 1)
-    expert_points, expert_normals, expert_ids = select_experts(
-        points, normals, min(args.expert_count, len(points)),
-        torch.Generator().manual_seed(args.seed + 1000),
-    )
+    expert_count = min(args.expert_count, len(points))
+    surface_curvature = None
+    if (NEEDS_CURVATURE & set(args.experts)
+            or args.expert_sampler in CURVATURE_SAMPLERS):
+        surface_curvature = _person_a().surface_variation(points.cpu(),
+                                                          k=args.curvature_neighbors)
+    if args.expert_sampler == "reference":
+        expert_points, expert_normals, expert_ids = select_experts(
+            points, normals, expert_count,
+            torch.Generator().manual_seed(args.seed + 1000),
+        )
+    else:
+        # Person A's samplers: sampler(points, K, seed, curvature) -> ids [K].
+        expert_ids = _person_a().SAMPLERS[args.expert_sampler](
+            points.cpu(), expert_count, args.seed + 1000, surface_curvature).long()
+        if len(torch.unique(expert_ids)) != expert_count:
+            raise RuntimeError(f"{args.expert_sampler} returned duplicate expert indices")
+        expert_points, expert_normals = points[expert_ids], normals[expert_ids]
     train_q, val_q, test_q = (x.to(args.device) for x in (train_q, val_q, test_q))
     train_y, val_y, test_y = (x.to(args.device) for x in (train_y, val_y, test_y))
     points, normals = points.to(args.device), normals.to(args.device)
@@ -292,10 +312,8 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         dataset_name, args.seed, args, data, expert_points
     )
 
-    expert_curvature = None
-    if NEEDS_CURVATURE & set(args.experts):
-        expert_curvature = _person_a().surface_variation(
-            points.cpu(), k=args.curvature_neighbors)[expert_ids].to(args.device)
+    expert_curvature = (None if surface_curvature is None
+                        else surface_curvature[expert_ids].to(args.device))
 
     for expert_name in args.experts:
         make_experts = lambda: EXPERT_BANKS[expert_name](
@@ -396,12 +414,14 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
             training_seconds += teacher_seconds
             for item in curve:
                 curve_rows.append({"dataset": dataset_name, "seed": args.seed,
-                                   "method": name, "experts": row_experts, **item})
+                                   "method": name, "experts": row_experts,
+                                   "expert_sampler": args.expert_sampler, **item})
             append_metrics(rows, dataset_name, args.seed, name, model,
                            prediction_fn, test_q, test_y, expert_points,
                            args.timing_repeats, args.timing_warmup,
                            training_seconds, None)
             rows[-1]["experts"] = row_experts
+            rows[-1]["expert_sampler"] = args.expert_sampler
             rows[-1]["run_config"] = str(run_config_path)
             add_shape_metrics(rows[-1], prediction_fn, args, reference)
             if torch.device(args.device).type == "cuda":
@@ -434,6 +454,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
                     "dataset": dataset_name, "seed": args.seed,
                     "method": f"{name}_linear_cache",
                     "experts": row_experts,
+                    "expert_sampler": args.expert_sampler,
                     "mae": record.mae, "rmse": record.rmse,
                     "eikonal_error": record.eikonal_error,
                     "latency_ms": record.latency_ms,
@@ -504,6 +525,10 @@ def main():
                         help="expert banks to pair with every router: tangent planes, or "
                              "Person A's a1 (independent MLPs), a2 (shared conditional MLP), "
                              "a3 (separable; also evaluated with the exact cache)")
+    parser.add_argument("--expert-sampler", choices=EXPERT_SAMPLERS, default="reference",
+                        help="how expert points are chosen from the surface samples: the "
+                             "shared reference sampler (uniform, default), or Person A's "
+                             "uniform / fps / kmeans / curvature / curv_fps")
     parser.add_argument("--expert-learning-rate", type=float, default=None,
                         help="learning rate for expert-bank parameters (default: the router's)")
     parser.add_argument("--a2-hidden", type=int, default=32,
