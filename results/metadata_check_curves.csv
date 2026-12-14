@@ -1,0 +1,2 @@
+dataset,seed,method,step,train_loss,validation_mae
+analytic_sphere,0,learned,1,0.7721781730651855,0.8776847720146179

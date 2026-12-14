@@ -1,0 +1,2 @@
+dataset,seed,mae,rmse,eikonal_error,latency_ms,parameter_count,cache_build_ms,approx_mae_vs_exact,approx_rmse_vs_exact
+analytic_sphere,0,1.0250921249389648,1.0402342081069946,0.8782088756561279,0.050569651648402214,128,1.446707989089191,0.03482019156217575,0.04456428065896034

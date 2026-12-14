@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.DS_Store
+data/ShapeNet/
+data/thingi10k_subset/

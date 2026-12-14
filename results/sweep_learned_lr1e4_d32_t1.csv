@@ -1,0 +1,2 @@
+dataset,seed,method,training_seconds,peak_cuda_memory_bytes,attention_entropy,utilization_min,utilization_max,dead_expert_fraction,retrieval_fallback_fraction,mae,rmse,eikonal_error,latency_ms,parameter_count,latency_median_ms,latency_p95_ms,run_config
+analytic_sphere,0,learned,0.06313945795409381,,4.155852317810059,0.015257378108799458,0.01597682014107704,0.0,,1.0474610328674316,1.0626450777053833,0.8715947866439819,0.1981807096550862,256,0.1996250357478857,0.20574999507516623,results/run_configs/analytic_sphere_learned_lr1e4_d32_t1_seed_0.json

@@ -1,0 +1,4 @@
+dataset,seed,method,step,train_loss,validation_mae
+data/thingi10k_subset/meshes/61792_61792.stl,0,global_mlp,1,0.0889250636100769,0.19187498092651367
+data/thingi10k_subset/meshes/61792_61792.stl,0,distance,0,,0.21897514164447784
+data/thingi10k_subset/meshes/61792_61792.stl,0,learned,1,0.1723630279302597,0.2682206630706787

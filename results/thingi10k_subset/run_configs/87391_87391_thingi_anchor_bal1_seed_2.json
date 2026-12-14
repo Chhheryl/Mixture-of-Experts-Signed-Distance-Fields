@@ -1,0 +1,72 @@
+{
+  "dataset": "data/thingi10k_subset/meshes/87391_87391.stl",
+  "seed": 2,
+  "settings": {
+    "anchor_count": 256,
+    "anchor_init": "surface",
+    "anchor_locality": 50.0,
+    "balance_methods": [
+      "anchor_kernel"
+    ],
+    "balance_weight": 0.1,
+    "batch_size": 256,
+    "cell_size": 0.15,
+    "curves_output": "results/thingi10k_subset/anchor_bal1_curves.csv",
+    "device": "cpu",
+    "eikonal_weight": 0.1,
+    "eval_interval": 25,
+    "experiment_name": "thingi_anchor_bal1",
+    "expert_count": 64,
+    "feature_dim": 32,
+    "learning_rate": 0.001,
+    "linear_output": "results/thingi10k_subset/anchor_bal1_linear.csv",
+    "mesh": [
+      "data/thingi10k_subset/meshes/105685_105685.stl",
+      "data/thingi10k_subset/meshes/133991_133991.stl",
+      "data/thingi10k_subset/meshes/1772543_1772543.stl",
+      "data/thingi10k_subset/meshes/295746_295746.stl",
+      "data/thingi10k_subset/meshes/34785_34785.stl",
+      "data/thingi10k_subset/meshes/46579_46579.stl",
+      "data/thingi10k_subset/meshes/61792_61792.stl",
+      "data/thingi10k_subset/meshes/709758_709758.stl",
+      "data/thingi10k_subset/meshes/73464_73464.stl",
+      "data/thingi10k_subset/meshes/87391_87391.stl"
+    ],
+    "methods": [
+      "anchor_kernel"
+    ],
+    "modulation_strength": 1.0,
+    "output": "results/thingi10k_subset/anchor_bal1.csv",
+    "router_learning_rate": 0.01,
+    "seed": 2,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "steps": 3000,
+    "surface_count": 2048,
+    "temperature": 0.1,
+    "test_count": 1024,
+    "timing_repeats": 5,
+    "timing_warmup": 5,
+    "top_m": 16,
+    "train_count": 4096,
+    "validation_count": 1024
+  },
+  "source_hashes_sha256": {
+    "pyproject.toml": "c9d023f050c179461db4db31260d0ecf1ceb7f351217cce38bb797d5afa90f6e",
+    "scripts/train_router_comparisons.py": "bad081f77254e38e2a89030b02f388303c37834caaf9051e930968223496aebe",
+    "src/moe_sdf/data.py": "90e9d8ef66654151d8777759078e53969bc5551dc78ffa14f9559ac60ad50445",
+    "src/moe_sdf/evaluation.py": "e9089210770e407592e9b035ab45cbb79ffb4257735a28b6b5cdba46f1731c63",
+    "src/moe_sdf/models.py": "d6b8fc1209d797f43540ad2e8562c680c5a19a5e39773e11873d4ed2849b866d"
+  },
+  "split_hashes_sha256": {
+    "expert_points": "2b729e15b85026fbbcd4d1eb871dccd0df1bd89735652de80eb07efaf5a0e4c2",
+    "surface_normals": "04a71be3fba7d9c58f890ed226a4fa1a0c488540365f3b311ab063ee8323b216",
+    "surface_points": "52b6e900da30104f461bebb1877124b8d8794f53dbda111d21e7f2caf485cadb",
+    "test_queries": "7b7fef6f267024d58580671d94b889bf6790a0470191f9c1dc821e96f34bcbb0",
+    "train_queries": "5061421373c823e66900b0c6c3cdb418d6b51ee7ecb642d7d9a625077f1b857e",
+    "validation_queries": "d8759e8015d9039776d11fc1b0081b15b4cc83a0b9625576ab697abe8e47520c"
+  }
+}

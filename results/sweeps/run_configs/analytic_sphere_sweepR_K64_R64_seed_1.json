@@ -1,0 +1,58 @@
+{
+  "dataset": "analytic_sphere",
+  "seed": 1,
+  "settings": {
+    "anchor_count": 64,
+    "anchor_locality": 50.0,
+    "batch_size": 256,
+    "cell_size": 0.15,
+    "curves_output": "results/sweeps/sweepR_K64_R64_curves.csv",
+    "device": "cpu",
+    "eikonal_weight": 0.1,
+    "eval_interval": 25,
+    "experiment_name": "sweepR_K64_R64",
+    "expert_count": 64,
+    "feature_dim": 32,
+    "learning_rate": 0.001,
+    "linear_output": "results/sweeps/sweepR_K64_R64_linear.csv",
+    "mesh": [],
+    "methods": [
+      "distance",
+      "learned",
+      "anchor_kernel"
+    ],
+    "modulation_strength": 1.0,
+    "output": "results/sweeps/sweepR_K64_R64.csv",
+    "router_learning_rate": 0.01,
+    "seed": 1,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "steps": 3000,
+    "surface_count": 2048,
+    "temperature": 0.1,
+    "test_count": 1024,
+    "timing_repeats": 5,
+    "timing_warmup": 5,
+    "top_m": 16,
+    "train_count": 4096,
+    "validation_count": 1024
+  },
+  "source_hashes_sha256": {
+    "pyproject.toml": "c9d023f050c179461db4db31260d0ecf1ceb7f351217cce38bb797d5afa90f6e",
+    "scripts/train_router_comparisons.py": "90cf3fd85034623c7ba98007b3d5220a067b2d49054e164e02d0c4f42d47dc6e",
+    "src/moe_sdf/data.py": "90e9d8ef66654151d8777759078e53969bc5551dc78ffa14f9559ac60ad50445",
+    "src/moe_sdf/evaluation.py": "e9089210770e407592e9b035ab45cbb79ffb4257735a28b6b5cdba46f1731c63",
+    "src/moe_sdf/models.py": "d6b8fc1209d797f43540ad2e8562c680c5a19a5e39773e11873d4ed2849b866d"
+  },
+  "split_hashes_sha256": {
+    "expert_points": "131624c7d15ade12f8ab51ff2695eedbdbfb97cc431526d7a42e3e371f59aafb",
+    "surface_normals": "5f18b5c28819cb970aba45056d3ca4988368a40620e874f56777c04da274ce31",
+    "surface_points": "5f18b5c28819cb970aba45056d3ca4988368a40620e874f56777c04da274ce31",
+    "test_queries": "d0cabb0e2ecb533b92f0a0c58f8d855c4bc04e82a29dd19fd96e5b29e5ed5b5a",
+    "train_queries": "b91dd87353154a1b0c73008386d5f6e976c72b32873a7c8edcc5d6a56a2daedf",
+    "validation_queries": "e1546be7aeb71895626f9a8cf937f9f006e489d922b8b4fe881b39d46f751484"
+  }
+}
