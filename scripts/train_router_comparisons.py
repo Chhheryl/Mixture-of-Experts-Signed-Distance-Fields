@@ -14,6 +14,8 @@ import torch.nn.functional as F
 
 from moe_sdf.data import load_mesh_samples, sample_queries, select_experts
 from moe_sdf.evaluation import build_shape_reference, evaluate, surface_metrics
+from moe_sdf.experts import IndependentExperts, SeparableExperts, SharedConditionalExperts
+from moe_sdf.sampling import CURVATURE_SAMPLERS, SAMPLERS, surface_variation
 from moe_sdf.models import (
     DistanceModulatedRouter,
     DistanceRouter,
@@ -25,7 +27,6 @@ from moe_sdf.models import (
     SeparableLinearAttentionSDF,
     AnchorKernelLinearSDF,
     AnchorKernelRouter,
-    FactorizedExperts,
     SpatialCellRetriever,
     SeparableExpertBank,
     TangentPlaneExperts,
@@ -36,39 +37,21 @@ from moe_sdf.models import (
 
 # Expert banks selectable with --experts. Each entry builds a bank from the run's
 # expert count K and per-expert curvature. A bank that subclasses
-# SeparableExpertBank also gets the exact cached anchor-kernel evaluation.
-# a1-a3 are Person A's banks from person_a.py at the repo root (README,
-# "Person A: work completed"); they start equal to the tangent planes.
-def _person_a():
-    root = str(Path(__file__).resolve().parents[1])
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    import person_a
-    return person_a
-
-
-def _person_a_experts():
-    _person_a()
-    import person_a_experts
-    return person_a_experts
-
-
+# SeparableExpertBank (tangent, a3) also gets the exact cached anchor-kernel
+# evaluation. a1-a3 are Person A's banks (moe_sdf.experts); they start equal to
+# the tangent planes, and a1/a2 have forward_selected for top-m / retrieval.
 EXPERT_BANKS = {
     "tangent": lambda K, curvature, args: TangentPlaneExperts(),
-    # a1/a2 subclasses add forward_selected for top-m / retrieval routers
-    # (scripts/person_a_experts.py); forward and parameters are Person A's.
-    "a1": lambda K, curvature, args: _person_a_experts().SelectedIndependentExperts(K),
-    "a2": lambda K, curvature, args: _person_a_experts().SelectedSharedConditionalExperts(
-        curvature, hidden=args.a2_hidden),
-    "a3": lambda K, curvature, args: FactorizedExperts(_person_a().SeparableExperts(K), K),
+    "a1": lambda K, curvature, args: IndependentExperts(K),
+    "a2": lambda K, curvature, args: SharedConditionalExperts(curvature, hidden=args.a2_hidden),
+    "a3": lambda K, curvature, args: SeparableExperts(K),
 }
 NEEDS_CURVATURE = {"a2"}
 
 # Expert placement (--expert-sampler). "reference" is the shared uniform sampler
 # in moe_sdf.data.select_experts used by all earlier results; the others are
-# Person A's samplers from person_a.SAMPLERS.
-EXPERT_SAMPLERS = ("reference", "uniform", "fps", "kmeans", "curvature", "curv_fps")
-CURVATURE_SAMPLERS = {"curvature", "curv_fps"}
+# Person A's samplers (moe_sdf.sampling.SAMPLERS).
+EXPERT_SAMPLERS = ("reference", *SAMPLERS)
 
 
 def sphere_data(surface_count, train_count, validation_count, test_count, seed):
@@ -215,7 +198,7 @@ def source_hashes():
     root = Path(__file__).resolve().parents[1]
     names = ["scripts/train_router_comparisons.py", "src/moe_sdf/models.py",
              "src/moe_sdf/evaluation.py", "src/moe_sdf/data.py", "pyproject.toml",
-             "person_a.py", "scripts/person_a_experts.py"]
+             "src/moe_sdf/experts.py", "src/moe_sdf/sampling.py"]
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
             for name in names}
 
@@ -295,8 +278,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
     surface_curvature = None
     if (NEEDS_CURVATURE & set(args.experts)
             or args.expert_sampler in CURVATURE_SAMPLERS):
-        surface_curvature = _person_a().surface_variation(points.cpu(),
-                                                          k=args.curvature_neighbors)
+        surface_curvature = surface_variation(points.cpu(), k=args.curvature_neighbors)
     if args.expert_sampler == "reference":
         expert_points, expert_normals, expert_ids = select_experts(
             points, normals, expert_count,
@@ -304,7 +286,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         )
     else:
         # Person A's samplers: sampler(points, K, seed, curvature) -> ids [K].
-        expert_ids = _person_a().SAMPLERS[args.expert_sampler](
+        expert_ids = SAMPLERS[args.expert_sampler](
             points.cpu(), expert_count, args.seed + 1000, surface_curvature).long()
         if len(torch.unique(expert_ids)) != expert_count:
             raise RuntimeError(f"{args.expert_sampler} returned duplicate expert indices")
