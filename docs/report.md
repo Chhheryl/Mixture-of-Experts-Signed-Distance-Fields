@@ -1,0 +1,234 @@
+# Mixture-of-Experts Signed Distance Fields
+
+Data Mining, Fall 2026 — Project 2. Person A: representation, sampling and experts. Person B: routing, aggregation and efficient inference.
+
+## Abstract
+
+We replace the global MLP that regresses a signed distance field (SDF) with a mixture of K local experts placed at points sampled from the surface. Each expert is a first-order tangent-plane approximation `n_jᵀ(x − p_j)` plus an optional learned correction, and an attention router combines them. We study four expert families (A0–A3), five expert samplers, six routers, and a linear-attention variant whose query cost does not depend on K. On 10 Thingi10K meshes and 10 ShapeNet airplanes, with every model trained under one protocol (10,000 steps, 3 seeds) and compared against a tuned global MLP, we find:
+
+1. Learned corrections are essential. Separable corrections (A3) cut the tangent-plane mixture's error 2.4× and bring it within about 10% of the global MLP; the MLP still wins on average. *[A1/A2 results: pending, Sec. 5.2.]*
+2. Learned routing beats fixed distance weighting only after proper training. An undertrained learned router was indistinguishable from uniform weighting.
+3. Approximating a trained softmax router with random or elu+1 features after training fails (error 0.29–0.73), because trained attention is very sharp. Instead we train a router whose kernel factorizes exactly (the *anchor kernel*). With separable experts its cached form matches the full model to about 1e-7 and answers queries in constant time: about 2.2 ms per 4,096 queries from K = 16 to K = 32,768, versus 476 ms for dense attention at K = 32,768.
+4. Farthest-point and k-means expert placement beat uniform random sampling on the analytic shapes (about 35% lower near-surface error at K = 64).
+
+---
+
+## 1. Introduction
+
+A neural SDF `f_θ(x) ≈ s(x)` stores a whole shape in one network. The handout asks whether a mixture of local experts can do better:
+
+```
+ŝ(x) = Σ_{j=1..K} a(x, j) · ( MLP_j(x) + n_jᵀ(x − p_j) )
+```
+
+where `p_j, n_j` are K ≪ L points and normals sub-sampled from the surface, `MLP_j` corrects the first-order term, and `a(x, j)` is an attention weight. The handout also asks for (i) a distance-modulated attention, (ii) sub-sampling methods that beat uniform random sampling, and (iii) a linear-attention variant with query time independent of K.
+
+We tested seven hypotheses: H1 local geometry beats a global MLP; H2 representative sampling helps at fixed K; H3 nonlinear corrections help first-order experts; H4 learned attention beats distance weighting; H5 distance modulation helps; H6 separability plus linear attention removes K from the query cost; H7 the integrated model improves the accuracy–efficiency trade-off.
+
+## 2. Background
+
+An SDF is negative inside a closed surface, positive outside, and has unit gradient almost everywhere, so training adds an Eikonal term `(‖∇ŝ‖ − 1)²`. Near a surface point `p` with normal `n`, `s(x) ≈ nᵀ(x − p)`, with error growing as the squared distance from `p`. Softmax attention costs O(K) per query. Linear attention replaces `exp(qᵀk)` by a feature map `φ(q)ᵀφ(k)` so that sums over keys can be precomputed. That alone does not remove K when the values depend on the query, as the expert predictions do.
+
+## 3. Method
+
+### 3.1 Experts (Person A)
+
+| Variant | Expert value `f_j(x)` | Parameters (K = 64) |
+|---|---|---|
+| A0 geometry only | `n_jᵀ(x − p_j)` | 0 |
+| A1 independent | A0 + one 3-16-16-1 MLP per expert on `x − p_j` | 22,592 |
+| A2 shared conditional | A0 + one MLP shared by all experts on `(x − p_j, n_j, ‖x − p_j‖, κ_j, z_j)`, with curvature `κ_j` and a learned 16-d embedding `z_j`; width 32 | 2,913 |
+| A3 separable | `u(x)ᵀb_j` with `u = [x, 1, h_θ(x)]`, `b_j = [n_j, −n_jᵀp_j, c_j]`, `h_θ: R³ → R¹⁶` | 6,480 |
+
+Every learned variant starts equal to A0: the last layer of each correction, and A3's `c_j`, are zero-initialized, so any improvement is learned. Code: `src/moe_sdf/experts.py` (PR #4) or `person_a.py`.
+
+### 3.2 Expert sampling (Person A)
+
+Each sampler picks K of the L surface points: `uniform` (control), `fps` (farthest-point sampling), `kmeans` (Lloyd's k-means with centroids snapped to the nearest surface point), `curvature` (probability ½·1/L + ½·κ_i/Σκ) and `curv_fps` (FPS with distances weighted by 1 + κ/max κ, our extension). Curvature is the surface variation λ₃/(λ₁+λ₂+λ₃) of each point's 16 nearest neighbours.
+
+### 3.3 Routers (Person B)
+
+| Router | Score for expert j | Parameters |
+|---|---|---|
+| Uniform | constant | 0 |
+| Distance | `−‖x − p_j‖²/τ` | 0 |
+| Learned (handout Eq. 3) | `q(x)ᵀk_j/(√D τ)`, query network 3-64-32 | 256 |
+| Distance-modulated | learned score `− λ‖x − p_j‖²`, learnable λ ≥ 0 | 257 |
+| Top-m / KD-tree | learned score over the m best / m nearest experts (m = 16) | 256 |
+| Anchor kernel (3.4) | `log Σ_r φ_q,r(x) φ_k,r(p_j)` | 34,816 (R = 256) |
+
+Weights are a softmax over experts (τ = 0.1), and the prediction is `Σ_j a(x, j) f_j(x)`.
+
+### 3.4 Exact K-independent attention: the anchor kernel (Person B)
+
+Instead of approximating a trained softmax, we train a router whose kernel factorizes exactly:
+
+```
+κ(x, p_j) = Σ_r exp(−β_r‖x − c_r‖² + a_r(x)) · exp(−β_r‖p_j − c_r‖² + b_r(p_j)),
+a(x, j)   = κ(x, p_j) / Σ_l κ(x, p_l)
+```
+
+with learned anchors `c_r`, localities `β_r > 0` and two small MLPs `a`, `b`. Both factors are positive, so `κ = φ_q(x)ᵀφ_k(p_j)` is a valid attention. The squared-distance terms make every anchor local, so it is also a distance-modulated attention.
+
+For any separable expert bank, `f_j(x) = u(x)ᵀb_j` (A0 with `u = [x, 1]`, or A3), the mixture regroups as
+
+```
+ŝ(x) = φ_q(x)ᵀ S u(x) / φ_q(x)ᵀ z,    S = Σ_j φ_k(p_j) b_jᵀ,    z = Σ_j φ_k(p_j)
+```
+
+Building the cache costs O(K·R·d) once per trained model. Each query costs O(R·d) plus the query network, independent of K. The cache must be rebuilt when expert parameters change, so the speed-up applies to inference after training. To stop the router from collapsing onto one expert we add a load-balancing penalty `w·(K Σ_j ū_j² − 1)`, where `ū_j` is expert j's batch-mean weight (w = 0.1).
+
+## 4. Experimental protocol
+
+- **Data.** 10 watertight Thingi10K meshes (`scripts/fetch_thingi_subset.py`), and 10 ShapeNetCore v2 airplanes (synset 02691156, the only category downloaded; `scripts/prepare_shapenet.py`). None of the airplanes was watertight, so each was repaired with a generalized-winding-number inside test and marching cubes at 128³. This thickens thin parts such as wings by about one voxel (0.017), so ShapeNet results measure the fit to the repaired shape. Person A's development study also uses an analytic sphere, box and torus.
+- **Samples.** Meshes are normalized to [−1, 1]³. 2,048 surface samples per shape; queries are 70% near-surface and 30% uniform in [−1.1, 1.1]³; fixed train/validation/test splits per seed. K = 64 experts from the shared uniform sampler unless stated.
+- **Training (final protocol, every model).** Adam, 10,000 steps, batch 256, L1 SDF loss + 0.1 × Eikonal loss. Learning rates, all chosen on validation error only: global MLP 3e-3; routers 1e-2 (distance-modulated 3e-2); expert parameters A1 3e-3, A2 1e-2, A3 3e-3 (`results/tuning/`). 3 seeds per shape.
+- **Baselines.** Global MLP 3-128-128-128-1 Softplus (33,665 parameters) and a parameter-matched width-8 MLP (185 parameters).
+- **Metrics.** Test MAE/RMSE of the SDF; Eikonal error; marching cubes on a 128³ grid for Chamfer-L1, Hausdorff, normal consistency and IoU (100,000 points); attention entropy and dead-expert fraction; latency (median of 30 runs, 4,096 queries).
+- **Hardware.** Apple M4 (10 cores, 16 GB), CPU only, PyTorch 2.9.1. The expert-bank runs (Sec. 5.2) used one thread per process with up to 14 processes in parallel, so their training times and latencies are only comparable within a run.
+
+## 5. Results
+
+### 5.1 Routing with tangent-plane experts (Thingi10K, 10 meshes × 3 seeds)
+
+| Model | Params | MAE ± std | Eikonal | Chamfer-L1 | IoU | Dead experts |
+|---|---|---|---|---|---|---|
+| **Global MLP** | 33,665 | **0.0075 ± 0.0036** | **0.060** | **0.014** | **0.748** | — |
+| Anchor kernel | 34,816 | 0.0194 ± 0.0100 | 0.137 | 0.030 | 0.679 | 0% |
+| Global MLP, width 8 | 185 | 0.0233 ± 0.0094 | 0.118 | 0.046 | 0.542 | — |
+| Distance-modulated | 257 | 0.0622 ± 0.0279 | 0.231 | 0.107 | 0.427 | 28% |
+| Learned softmax | 256 | 0.0862 ± 0.0288 | 0.250 | 0.135 | 0.388 | 24% |
+| Top-m learned | 256 | 0.0902 ± 0.0345 | 0.221 | 0.136 | 0.372 | 35% |
+| KD-tree learned | 256 | 0.0946 ± 0.0291 | 0.199 | 0.150 | 0.404 | 6% |
+| Distance | 0 | 0.1341 ± 0.0270 | 0.484 | 0.208 | 0.403 | 0% |
+| Uniform | 0 | 0.3413 ± 0.1088 | 0.888 | 0.704* | 0.311 | 0% |
+
+\*No surface was found in 17 of 30 uniform runs; surface metrics average the other 13. Source: `results/thingi10k_subset/final_10k.csv`.
+
+Learned routing beats distance weighting (H4): the learned router 0.086 vs 0.134, and distance modulation adds a further 28% (0.062, H5). The anchor kernel is the best router by far. With flat experts, though, every mixture loses to the global MLP, by 1.4–5.3× per mesh.
+
+### 5.2 Routers × learned experts (Thingi10K, 10 meshes × 3 seeds)
+
+| Experts | Router | Params | MAE ± std | Chamfer-L1 | Hausdorff | IoU |
+|---|---|---|---|---|---|---|
+| — | **Global MLP** | 33,665 | **0.0075 ± 0.0036** | **0.0138** | 0.103 | **0.748** |
+| A3 | Anchor kernel | 41,296 | 0.0082 ± 0.0042 | 0.0151 | **0.096** | 0.732 |
+| A3 | Distance-modulated | 6,737 | 0.0082 ± 0.0045 | 0.0149 | 0.107 | 0.717 |
+| A3 | Distance | 6,480 | 0.0086 ± 0.0044 | 0.0151 | 0.110 | 0.725 |
+| A3 | Learned | 6,736 | 0.0090 ± 0.0048 | 0.0161 | 0.122 | 0.705 |
+| A0 | Anchor kernel | 34,816 | 0.0194 ± 0.0100 | 0.0296 | 0.262 | 0.679 |
+| A1 | *(4 routers)* | | *pending* | | | |
+| A2 | *(4 routers)* | | *pending* | | | |
+
+Source: `results/thingi10k_subset/experts_10k/`.
+
+- **Corrections matter most (H3).** A3 cuts the anchor kernel's error from 0.0194 to 0.0082 (2.4×).
+- **With A3 the router matters much less.** All four routers score 0.0082–0.0090, whereas with flat experts the distance router was 7× worse than the anchor kernel.
+- **H1 is not supported on average.** A3 with the anchor kernel is within about 10% of the global MLP and beats it on 3 of 10 meshes (per-mesh ratio 0.77–1.25). The A3 mixture with the distance router reaches 0.0086 with 5× fewer parameters than the MLP, and the anchor kernel gives the lowest Hausdorff error.
+
+### 5.3 ShapeNet airplanes (10 meshes × 3 seeds)
+
+*Pending (`results/shapenet_subset/`): global MLP, every router with A0 and with A3.*
+
+### 5.4 Expert sampling (H2)
+
+Person A's study on the analytic shapes (A0 experts, distance router with its temperature tuned on validation, 1 seed; `runs/sampling_downstream.csv`). Near-surface MAE averaged over sphere, box and torus:
+
+| Sampler | K = 16 | K = 64 | K = 256 | Mean / max coverage distance (K = 64) |
+|---|---|---|---|---|
+| Uniform | 0.104 | 0.0266 | 0.0076 | 0.176 / 0.439 |
+| **FPS** | 0.072 | 0.0176 | 0.0047 | 0.144 / 0.287 |
+| **K-means** | **0.068** | **0.0172** | **0.0045** | **0.139 / 0.271** |
+| Curvature | 0.106 | 0.0343 | 0.0092 | 0.185 / 0.516 |
+| Curvature-weighted FPS | 0.080 | 0.0225 | 0.0059 | 0.148 / 0.321 |
+
+FPS and k-means beat uniform sampling at every K, by about 35% at K = 64 (H2). They spread experts out, raising the minimum gap between experts from 0.03 to 0.29. Pure curvature sampling clumps experts and is worse than uniform. Curvature-weighted FPS covers high-curvature regions best but does not beat plain FPS. *A check on Thingi10K (FPS vs uniform, A3 + anchor kernel) is pending (issue #5).*
+
+### 5.5 Expert ablation on analytic shapes (Person A)
+
+Near-surface MAE, K = 64 uniform experts, distance router, 1 seed (Person A's development protocol: 2,000 steps, batch 8,192, lr 1e-3; `runs/expert_ablation.csv`):
+
+| Variant | Sphere | Box | Torus |
+|---|---|---|---|
+| Global MLP | 0.0031 | 0.0018 | 0.0043 |
+| A0 | 0.0296 | 0.0203 | 0.0299 |
+| A1 | 0.0075 | **0.0006** | **0.0005** |
+| A2 | **0.0028** | 0.0035 | 0.0021 |
+| A3 | 0.0120 | 0.0021 | 0.0026 |
+
+On these simple shapes A1 and A2 beat the global MLP on two of three shapes. Whether that holds on real meshes is what Sec. 5.2 tests.
+
+## 6. Efficiency (H6)
+
+### 6.1 Post-hoc linearization fails
+
+Trained softmax routers are sharp: the largest attention score on the sphere is about 240. Replacing `exp(qᵀk)` by a feature map after training is therefore inaccurate (sphere, 3 seeds; `scripts/diagnose_linearization.py`):
+
+| Approximation of the trained softmax router | Error vs exact router | Error vs true SDF |
+|---|---|---|
+| Exact softmax | 0 | 0.031 |
+| elu+1 features | 0.73 | 0.76 |
+| FAVOR+ random features, m = 64 / 1,024 / 4,096 | 0.38 / 0.33 / 0.29 | 0.41 / 0.36 / 0.32 |
+
+On Thingi10K the elu+1 cache of the learned router has MAE 0.331, worse than plain distance routing.
+
+### 6.2 The anchor-kernel cache is exact and constant-time
+
+The cached anchor kernel matches its full model to at most 6e-8 (A0) and 7.5e-8 (A3) MAE on Thingi10K, so it has the same accuracy and surfaces. Query latency on an idle machine (4,096 queries, 4 threads, A0 experts; `results/timing/latency_idle.csv`):
+
+| K | Dense learned attention | KD-tree (m = 16) | Anchor cache, R = 256 | Cache build |
+|---|---|---|---|---|
+| 64 | 0.90 ms | 7.2 ms | 1.95 ms | 0.10 ms |
+| 512 | 6.8 ms | 10.2 ms | 2.06 ms | 0.43 ms |
+| 4,096 | 64.3 ms | 16.4 ms | 2.19 ms | 2.0 ms |
+| 32,768 | 476 ms | — | 2.17 ms | 19.4 ms |
+
+The cached query time is flat from K = 16 to 32,768, and the cache is faster than dense attention from about K = 256 on (220× at K = 32,768). The global MLP takes 1.73 ms. With A3 the basis grows from d = 4 to d = 20, which adds `h_θ(x)` and an R×20 product per query. That is still independent of K, but we did not re-time it.
+
+### 6.3 Scaling with K (sphere, A0 experts)
+
+| K | Distance | Learned softmax | Anchor kernel |
+|---|---|---|---|
+| 16 | 0.132 | 0.120 | 0.153 |
+| 64 | 0.061 | 0.031 | 0.041 |
+| 256 | 0.052 | 0.009 | 0.022 |
+| 512 | 0.051 | 0.0058 | 0.030 |
+
+The softmax router keeps improving with K and matches the global MLP (0.0058) at K = 512 even with flat experts. The anchor kernel levels off at about 0.02–0.03, so the exact cache costs some accuracy at large K. Distilling the softmax router into the anchor kernel closes most of this gap on the sphere (0.0095 at K = 512) but hurts on Thingi10K, where the softmax router is itself the weaker model.
+
+## 7. Discussion
+
+**Failure modes we found and fixed.**
+- *Undertrained routers.* With 300 steps at lr 1e-4, and the temperature not passed through, the learned router was exactly uniform (entropy ln 64). Proper training made it 2× better than distance routing.
+- *Collapse.* Without the balance penalty the anchor kernel collapsed onto one expert in 2 of 39 runs (MAE up to 0.98). With w = 0.1, no run collapsed and no expert went unused.
+- *NaN gradients.* The Eikonal loss differentiates through the router. `torch.cdist`'s second derivative is NaN when a query coincides with an anchor, which crashed 3 of 42 sweep jobs. All routers now use a square-root-free squared distance, covered by a test.
+- *Hard shapes.* Thingi meshes 61792 (a thin shell, 0.8% of its box inside) and 295746 (flat) are hard for every model (global-MLP IoU 0.14 and 0.27).
+
+**Limitations.**
+- **Scope.**
+  - ShapeNet is one category (airplanes, repaired to be watertight), and A1/A2 were not run on it.
+  - There are 3 seeds rather than 5.
+  - Each model is trained per shape; there is no cross-shape generalization.
+- **Studies not run.** No sparse-routing sweep over m (only m = 16) and no anchor-count or basis-size sweep with learned experts.
+- **Unverified claims.** The sampling result is from analytic shapes, with a Thingi check pending. A3 latency was not re-measured.
+- **Protocol mismatch.** Person A's analytic ablation (Sec. 5.5) uses a different training protocol from the final comparison, so its numbers are not directly comparable with Secs. 5.1–5.3.
+- **Timing conditions.** Training-time and latency numbers from the parallel training runs were measured under heavy load. Only Sec. 6.2 timings were taken on an idle machine.
+
+## 8. Conclusion
+
+A mixture of local tangent-plane experts with attention is a viable SDF representation, but its accuracy depends almost entirely on the learned corrections. With separable corrections (A3) it comes within about 10% of a tuned global MLP on real meshes. *[A1/A2 conclusion pending.]* On routing, learned attention beats distance weighting, and distance modulation helps further. The main efficiency contribution is the anchor kernel: trained for factorization rather than approximated afterwards, it gives exact linear attention whose query time does not grow with K (2.2 ms at K = 32,768). Approximating softmax after training fails because trained attention is too sharp. FPS and k-means placement beat uniform sampling.
+
+## Appendix: reproducing the results
+
+```
+python scripts/fetch_thingi_subset.py
+python scripts/prepare_shapenet.py --source data/ShapeNet/ShapeNetCore.v2 --categories airplane --per-category 10
+python scripts/train_router_comparisons.py --mesh data/thingi10k_subset/meshes/*.stl --shape-metrics \
+    --experiment-name thingi_final_10k --output results/thingi10k_subset/final_10k.csv
+./scripts/run_expert_comparison.sh          # routers x A1-A3 on Thingi10K
+PHASE=base ./scripts/run_shapenet_comparison.sh
+python scripts/benchmark_latency.py         # on an idle machine
+pytest -q
+```
+
+Every run writes a metadata sidecar with its settings, source-file hashes and data-split hashes (`run_configs/`).
