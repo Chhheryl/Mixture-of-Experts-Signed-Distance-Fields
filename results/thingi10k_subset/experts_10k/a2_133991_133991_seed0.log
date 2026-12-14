@@ -1,0 +1,8 @@
+python(33010) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.
+python(33030) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.
+python(33033) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.
+python(33058) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.
+Wrote results/thingi10k_subset/experts_10k/a2_133991_133991_seed0.csv
+Wrote results/thingi10k_subset/experts_10k/a2_133991_133991_seed0_linear.csv
+Wrote results/thingi10k_subset/experts_10k/a2_133991_133991_seed0_curves.csv
+Wrote results/thingi10k_subset/experts_10k/a2_133991_133991_seed0_curves.metadata.json
