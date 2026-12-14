@@ -25,6 +25,7 @@ from moe_sdf.models import (
     SeparableLinearAttentionSDF,
     AnchorKernelLinearSDF,
     AnchorKernelRouter,
+    FactorizedExperts,
     SpatialCellRetriever,
     SeparableExpertBank,
     TangentPlaneExperts,
@@ -33,11 +34,27 @@ from moe_sdf.models import (
 )
 
 
-# Expert banks selectable with --experts. Add a new bank here in one line; it must
-# subclass SeparableExpertBank for the exact anchor-kernel cache to be evaluated.
+# Expert banks selectable with --experts. Each entry builds a bank from the run's
+# expert count K and per-expert curvature. A bank that subclasses
+# SeparableExpertBank also gets the exact cached anchor-kernel evaluation.
+# a1-a3 are Person A's banks from person_a.py at the repo root (README,
+# "Person A: work completed"); they start equal to the tangent planes.
+def _person_a():
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import person_a
+    return person_a
+
+
 EXPERT_BANKS = {
-    "tangent": TangentPlaneExperts,
+    "tangent": lambda K, curvature, args: TangentPlaneExperts(),
+    "a1": lambda K, curvature, args: _person_a().IndependentExperts(K),
+    "a2": lambda K, curvature, args: _person_a().SharedConditionalExperts(
+        curvature, hidden=args.a2_hidden),
+    "a3": lambda K, curvature, args: FactorizedExperts(_person_a().SeparableExperts(K), K),
 }
+NEEDS_CURVATURE = {"a2"}
 
 
 def sphere_data(surface_count, train_count, validation_count, test_count, seed):
@@ -91,13 +108,20 @@ def farthest_point_indices(points, count, generator):
 
 def train_variant(name, model, prediction_fn, train_q, train_y, val_q, val_y,
                   steps, batch_size, lr, eikonal_weight, eval_interval, seed,
-                  balance_fn=None, balance_weight=0.0, distill_fn=None, distill_weight=0.0):
+                  balance_fn=None, balance_weight=0.0, distill_fn=None, distill_weight=0.0,
+                  expert_lr=None):
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
     if not parameters:
         with torch.no_grad():
             val_mae = (prediction_fn(val_q) - val_y).abs().mean().item()
         return 0.0, [{"step": 0, "train_loss": None, "validation_mae": val_mae}]
-    optimizer = torch.optim.Adam(parameters, lr=lr)
+    expert_ids = set()
+    if expert_lr is not None and hasattr(model, "experts"):
+        expert_ids = {id(p) for p in model.experts.parameters() if p.requires_grad}
+    groups = [{"params": [p for p in parameters if id(p) not in expert_ids], "lr": lr}]
+    if expert_ids:
+        groups.append({"params": [p for p in parameters if id(p) in expert_ids], "lr": expert_lr})
+    optimizer = torch.optim.Adam([g for g in groups if g["params"]])
     batch_generator = torch.Generator(device=train_q.device).manual_seed(seed + 991)
     model.train()
     start = perf_counter()
@@ -176,7 +200,8 @@ def tensor_hash(tensor):
 def source_hashes():
     root = Path(__file__).resolve().parents[1]
     names = ["scripts/train_router_comparisons.py", "src/moe_sdf/models.py",
-             "src/moe_sdf/evaluation.py", "src/moe_sdf/data.py", "pyproject.toml"]
+             "src/moe_sdf/evaluation.py", "src/moe_sdf/data.py", "pyproject.toml",
+             "person_a.py"]
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
             for name in names}
 
@@ -252,7 +277,7 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
     train_y = sdf_fn(train_q).reshape(-1, 1)
     val_y = sdf_fn(val_q).reshape(-1, 1)
     test_y = sdf_fn(test_q).reshape(-1, 1)
-    expert_points, expert_normals, _ = select_experts(
+    expert_points, expert_normals, expert_ids = select_experts(
         points, normals, min(args.expert_count, len(points)),
         torch.Generator().manual_seed(args.seed + 1000),
     )
@@ -267,142 +292,157 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
         dataset_name, args.seed, args, data, expert_points
     )
 
-    for name in args.methods:
-        torch.manual_seed(args.seed)
-        if torch.device(args.device).type == "cuda":
-            torch.cuda.reset_peak_memory_stats(args.device)
-        if name == "global_mlp":
-            model = SDFMLP().to(args.device)
-            prediction_fn = model
-        elif name == "global_mlp_small":
-            # Parameter-matched to the learned/distance-modulated routers (~200 params).
-            model = SDFMLP(hidden_dim=args.small_mlp_hidden).to(args.device)
-            prediction_fn = model
-        else:
-            if name == "uniform":
-                router = UniformRouter()
-            elif name == "distance":
-                router = DistanceRouter(temperature=args.temperature)
-            elif name == "learned":
-                router = LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature)
-            elif name == "distance_modulated":
-                router = DistanceModulatedRouter(
-                    feature_dim=args.feature_dim,
-                    temperature=args.temperature,
-                    modulation_strength=args.modulation_strength,
-                    learnable_modulation=True,
-                )
-            elif name in ("anchor_kernel", "anchor_kernel_distill"):
-                anchor_generator = torch.Generator().manual_seed(args.seed + 2000)
-                anchor_count = (max(1, round(args.anchors_per_expert * len(expert_points)))
-                                if args.anchors_per_expert > 0 else args.anchor_count)
-                if args.anchor_init == "experts":
-                    # Seed anchors on the expert locations; top up with surface points.
-                    extra = max(anchor_count - len(expert_points), 0)
-                    extra_ids = torch.randperm(len(points), generator=anchor_generator)[:extra]
-                    anchors = torch.cat([expert_points[:anchor_count],
-                                         points[extra_ids.to(points.device)]])
-                elif args.anchor_init == "fps":
-                    anchor_ids = farthest_point_indices(points.cpu(), anchor_count,
-                                                        anchor_generator)
-                    anchors = points[anchor_ids.to(points.device)]
-                else:
-                    anchor_ids = torch.randperm(len(points), generator=anchor_generator)
-                    anchors = points[anchor_ids[:anchor_count].to(points.device)]
-                router = AnchorKernelRouter(anchors,
-                                            initial_locality=args.anchor_locality)
-            elif name == "top_m_learned":
-                router = TopKRouter(LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
-                                    min(args.top_m, len(expert_points)))
-            elif name == "kdtree_learned":
-                router = RetrievedRouter(
-                    LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
-                    KDTreeRetriever(expert_points), min(args.top_m, len(expert_points)),
-                )
-            else:
-                router = RetrievedRouter(
-                    LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
-                    SpatialCellRetriever(expert_points, args.cell_size, search_radius=1),
-                    min(args.top_m, len(expert_points)),
-                )
-            model = MixtureSDF(EXPERT_BANKS[args.experts](), router).to(args.device)
-            prediction_fn = lambda query, m=model: m(query, expert_points, expert_normals)
+    expert_curvature = None
+    if NEEDS_CURVATURE & set(args.experts):
+        expert_curvature = _person_a().surface_variation(
+            points.cpu(), k=args.curvature_neighbors)[expert_ids].to(args.device)
 
-        distill_fn, teacher_seconds = None, 0.0
-        if name == "anchor_kernel_distill":
-            # Teacher: the exact softmax router, trained exactly like "learned".
+    for expert_name in args.experts:
+        make_experts = lambda: EXPERT_BANKS[expert_name](
+            len(expert_points), expert_curvature, args)
+        for name in args.methods:
+            is_global = name.startswith("global_mlp")
+            if is_global and expert_name != args.experts[0]:
+                continue  # the global MLPs don't use experts; train them once
+            row_experts = "none" if is_global else expert_name
             torch.manual_seed(args.seed)
-            teacher = MixtureSDF(EXPERT_BANKS[args.experts](),
-                                 LearnedRouter(feature_dim=args.feature_dim,
-                                               temperature=args.temperature)).to(args.device)
-            teacher_seconds, _ = train_variant(
-                "learned", teacher,
-                lambda query, m=teacher: m(query, expert_points, expert_normals),
-                train_q, train_y, val_q, val_y, args.steps, args.batch_size,
-                args.router_learning_rate, args.eikonal_weight, args.eval_interval, args.seed)
-            teacher.eval()
-            distill_fn = lambda q, m=model, t=teacher: distillation_kl(
-                t.router(q, expert_points), m.router(q, expert_points))
-        training_seconds, curve = train_variant(
-            name, model, prediction_fn, train_q, train_y, val_q, val_y,
-            args.steps, args.batch_size,
-            args.learning_rate if name.startswith("global_mlp")
-            else args.method_learning_rates.get(name, args.router_learning_rate),
-            args.eikonal_weight,
-            args.eval_interval, args.seed,
-            balance_fn=(lambda q, m=model: m.router(q, expert_points))
-            if name in args.balance_methods else None,
-            balance_weight=args.balance_weight,
-            distill_fn=distill_fn, distill_weight=args.distill_weight,
-        )
-        training_seconds += teacher_seconds
-        for item in curve:
-            curve_rows.append({"dataset": dataset_name, "seed": args.seed,
-                               "method": name, **item})
-        append_metrics(rows, dataset_name, args.seed, name, model,
-                       prediction_fn, test_q, test_y, expert_points,
-                       args.timing_repeats, args.timing_warmup,
-                       training_seconds, None)
-        rows[-1]["run_config"] = str(run_config_path)
-        add_shape_metrics(rows[-1], prediction_fn, args, reference)
-        if torch.device(args.device).type == "cuda":
-            rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
-
-        cacheable = name.startswith("anchor_kernel") and isinstance(model.experts, SeparableExpertBank)
-        elu_supported = name == "learned" and isinstance(model.experts, TangentPlaneExperts)
-        if cacheable or elu_supported:
-            if name == "learned":
-                # Post-hoc elu+1 approximation of a trained softmax router.
-                linear = SeparableLinearAttentionSDF(model.router).to(args.device).eval()
-            else:
-                # Exact cached evaluation of the kernel the router was trained with.
-                linear = AnchorKernelLinearSDF(model.router, model.experts)
-                linear = linear.to(args.device).eval()
-            cache_start = perf_counter()
-            with torch.no_grad():
-                linear.build_cache(expert_points, expert_normals)
             if torch.device(args.device).type == "cuda":
-                torch.cuda.synchronize(args.device)
-            cache_build_ms = (perf_counter() - cache_start) * 1000
-            exact_fn = lambda query: model(query, expert_points, expert_normals)
-            linear_fn = linear
-            exact_y = exact_fn(test_q)
-            linear_y = linear_fn(test_q)
-            record = evaluate(linear, linear_fn, test_q, test_y,
-                              timing_repeats=args.timing_repeats,
-                              timing_warmup=args.timing_warmup)
-            linear_rows.append({
-                "dataset": dataset_name, "seed": args.seed,
-                "method": f"{name}_linear_cache",
-                "mae": record.mae, "rmse": record.rmse,
-                "eikonal_error": record.eikonal_error,
-                "latency_ms": record.latency_ms,
-                "parameter_count": record.parameter_count,
-                "cache_build_ms": cache_build_ms,
-                "approx_mae_vs_exact": (linear_y - exact_y).abs().mean().item(),
-                "approx_rmse_vs_exact": (linear_y - exact_y).square().mean().sqrt().item(),
-            })
-            add_shape_metrics(linear_rows[-1], linear_fn, args, reference)
+                torch.cuda.reset_peak_memory_stats(args.device)
+            if name == "global_mlp":
+                model = SDFMLP().to(args.device)
+                prediction_fn = model
+            elif name == "global_mlp_small":
+                # Parameter-matched to the learned/distance-modulated routers (~200 params).
+                model = SDFMLP(hidden_dim=args.small_mlp_hidden).to(args.device)
+                prediction_fn = model
+            else:
+                if name == "uniform":
+                    router = UniformRouter()
+                elif name == "distance":
+                    router = DistanceRouter(temperature=args.temperature)
+                elif name == "learned":
+                    router = LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature)
+                elif name == "distance_modulated":
+                    router = DistanceModulatedRouter(
+                        feature_dim=args.feature_dim,
+                        temperature=args.temperature,
+                        modulation_strength=args.modulation_strength,
+                        learnable_modulation=True,
+                    )
+                elif name in ("anchor_kernel", "anchor_kernel_distill"):
+                    anchor_generator = torch.Generator().manual_seed(args.seed + 2000)
+                    anchor_count = (max(1, round(args.anchors_per_expert * len(expert_points)))
+                                    if args.anchors_per_expert > 0 else args.anchor_count)
+                    if args.anchor_init == "experts":
+                        # Seed anchors on the expert locations; top up with surface points.
+                        extra = max(anchor_count - len(expert_points), 0)
+                        extra_ids = torch.randperm(len(points), generator=anchor_generator)[:extra]
+                        anchors = torch.cat([expert_points[:anchor_count],
+                                             points[extra_ids.to(points.device)]])
+                    elif args.anchor_init == "fps":
+                        anchor_ids = farthest_point_indices(points.cpu(), anchor_count,
+                                                            anchor_generator)
+                        anchors = points[anchor_ids.to(points.device)]
+                    else:
+                        anchor_ids = torch.randperm(len(points), generator=anchor_generator)
+                        anchors = points[anchor_ids[:anchor_count].to(points.device)]
+                    router = AnchorKernelRouter(anchors,
+                                                initial_locality=args.anchor_locality)
+                elif name == "top_m_learned":
+                    router = TopKRouter(LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
+                                        min(args.top_m, len(expert_points)))
+                elif name == "kdtree_learned":
+                    router = RetrievedRouter(
+                        LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
+                        KDTreeRetriever(expert_points), min(args.top_m, len(expert_points)),
+                    )
+                else:
+                    router = RetrievedRouter(
+                        LearnedRouter(feature_dim=args.feature_dim, temperature=args.temperature),
+                        SpatialCellRetriever(expert_points, args.cell_size, search_radius=1),
+                        min(args.top_m, len(expert_points)),
+                    )
+                model = MixtureSDF(make_experts(), router).to(args.device)
+                prediction_fn = lambda query, m=model: m(query, expert_points, expert_normals)
+
+            distill_fn, teacher_seconds = None, 0.0
+            if name == "anchor_kernel_distill":
+                # Teacher: the exact softmax router, trained exactly like "learned".
+                torch.manual_seed(args.seed)
+                teacher = MixtureSDF(make_experts(),
+                                     LearnedRouter(feature_dim=args.feature_dim,
+                                                   temperature=args.temperature)).to(args.device)
+                teacher_seconds, _ = train_variant(
+                    "learned", teacher,
+                    lambda query, m=teacher: m(query, expert_points, expert_normals),
+                    train_q, train_y, val_q, val_y, args.steps, args.batch_size,
+                    args.router_learning_rate, args.eikonal_weight, args.eval_interval, args.seed)
+                teacher.eval()
+                distill_fn = lambda q, m=model, t=teacher: distillation_kl(
+                    t.router(q, expert_points), m.router(q, expert_points))
+            training_seconds, curve = train_variant(
+                name, model, prediction_fn, train_q, train_y, val_q, val_y,
+                args.steps, args.batch_size,
+                args.learning_rate if name.startswith("global_mlp")
+                else args.method_learning_rates.get(name, args.router_learning_rate),
+                args.eikonal_weight,
+                args.eval_interval, args.seed,
+                balance_fn=(lambda q, m=model: m.router(q, expert_points))
+                if name in args.balance_methods else None,
+                balance_weight=args.balance_weight,
+                distill_fn=distill_fn, distill_weight=args.distill_weight,
+                expert_lr=None if is_global else args.expert_learning_rate,
+            )
+            training_seconds += teacher_seconds
+            for item in curve:
+                curve_rows.append({"dataset": dataset_name, "seed": args.seed,
+                                   "method": name, "experts": row_experts, **item})
+            append_metrics(rows, dataset_name, args.seed, name, model,
+                           prediction_fn, test_q, test_y, expert_points,
+                           args.timing_repeats, args.timing_warmup,
+                           training_seconds, None)
+            rows[-1]["experts"] = row_experts
+            rows[-1]["run_config"] = str(run_config_path)
+            add_shape_metrics(rows[-1], prediction_fn, args, reference)
+            if torch.device(args.device).type == "cuda":
+                rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
+
+            cacheable = name.startswith("anchor_kernel") and isinstance(model.experts, SeparableExpertBank)
+            elu_supported = name == "learned" and isinstance(model.experts, TangentPlaneExperts)
+            if cacheable or elu_supported:
+                if name == "learned":
+                    # Post-hoc elu+1 approximation of a trained softmax router.
+                    linear = SeparableLinearAttentionSDF(model.router).to(args.device).eval()
+                else:
+                    # Exact cached evaluation of the kernel the router was trained with.
+                    linear = AnchorKernelLinearSDF(model.router, model.experts)
+                    linear = linear.to(args.device).eval()
+                cache_start = perf_counter()
+                with torch.no_grad():
+                    linear.build_cache(expert_points, expert_normals)
+                if torch.device(args.device).type == "cuda":
+                    torch.cuda.synchronize(args.device)
+                cache_build_ms = (perf_counter() - cache_start) * 1000
+                exact_fn = lambda query: model(query, expert_points, expert_normals)
+                linear_fn = linear
+                exact_y = exact_fn(test_q)
+                linear_y = linear_fn(test_q)
+                record = evaluate(linear, linear_fn, test_q, test_y,
+                                  timing_repeats=args.timing_repeats,
+                                  timing_warmup=args.timing_warmup)
+                linear_rows.append({
+                    "dataset": dataset_name, "seed": args.seed,
+                    "method": f"{name}_linear_cache",
+                    "experts": row_experts,
+                    "mae": record.mae, "rmse": record.rmse,
+                    "eikonal_error": record.eikonal_error,
+                    "latency_ms": record.latency_ms,
+                    "parameter_count": record.parameter_count,
+                    "cache_build_ms": cache_build_ms,
+                    "approx_mae_vs_exact": (linear_y - exact_y).abs().mean().item(),
+                    "approx_rmse_vs_exact": (linear_y - exact_y).square().mean().sqrt().item(),
+                })
+                add_shape_metrics(linear_rows[-1], linear_fn, args, reference)
 
 
 def main():
@@ -459,8 +499,17 @@ def main():
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--small-mlp-hidden", type=int, default=8,
                         help="hidden width of global_mlp_small (8 gives 185 parameters)")
-    parser.add_argument("--experts", choices=sorted(EXPERT_BANKS), default="tangent",
-                        help="expert bank used by every mixture-of-experts method")
+    parser.add_argument("--experts", nargs="+", choices=sorted(EXPERT_BANKS),
+                        default=["tangent"],
+                        help="expert banks to pair with every router: tangent planes, or "
+                             "Person A's a1 (independent MLPs), a2 (shared conditional MLP), "
+                             "a3 (separable; also evaluated with the exact cache)")
+    parser.add_argument("--expert-learning-rate", type=float, default=None,
+                        help="learning rate for expert-bank parameters (default: the router's)")
+    parser.add_argument("--a2-hidden", type=int, default=32,
+                        help="width of the a2 shared MLP (Person A used 32 on CPU)")
+    parser.add_argument("--curvature-neighbors", type=int, default=16,
+                        help="k for the surface-variation curvature fed to a2")
     parser.add_argument("--shape-metrics", action="store_true",
                         help="add marching-cubes Chamfer/Hausdorff/normal/IoU metrics")
     parser.add_argument("--shape-resolution", type=int, default=128)

@@ -77,6 +77,34 @@ class TangentPlaneExperts(SeparableExpertBank):
         )
 
 
+class FactorizedExperts(SeparableExpertBank):
+    """Expose a bank with a ``factors(queries, P, N) -> (u [B, d], b [K, d])``
+    method (Person A's ``SeparableExperts``, A3) as a ``SeparableExpertBank``.
+
+    ``forward`` calls the wrapped bank unchanged. ``u`` must not depend on the
+    experts and ``b`` must not depend on the queries; the cache-exactness test
+    checks this. ``expert_count`` is needed only to build placeholder expert
+    arguments when computing ``u`` alone.
+    """
+
+    def __init__(self, bank: nn.Module, expert_count: int):
+        super().__init__()
+        self.bank, self.expert_count = bank, expert_count
+        with torch.no_grad():
+            placeholder = torch.zeros(expert_count, 3)
+            self.basis_dim = bank.factors(torch.zeros(1, 3), placeholder, placeholder)[0].shape[-1]
+
+    def query_basis(self, queries):
+        placeholder = queries.new_zeros(self.expert_count, 3)
+        return self.bank.factors(queries, placeholder, placeholder)[0]
+
+    def expert_coefficients(self, expert_points, expert_normals):
+        return self.bank.factors(expert_points.new_zeros(1, 3), expert_points, expert_normals)[1]
+
+    def forward(self, queries, expert_points, expert_normals):
+        return self.bank(queries, expert_points, expert_normals)
+
+
 class Router(nn.Module, ABC):
     """Person B boundary: return normalized weights [B, K]."""
     @abstractmethod
