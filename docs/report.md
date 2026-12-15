@@ -40,7 +40,7 @@ An SDF is negative inside a closed surface, positive outside, and has unit gradi
 | A2 shared conditional | A0 + one MLP shared by all experts on `(x − p_j, n_j, ‖x − p_j‖, κ_j, z_j)`, with curvature `κ_j` and a learned 16-d embedding `z_j`; width 32 | 2,913 |
 | A3 separable | `u(x)ᵀb_j` with `u = [x, 1, h_θ(x)]`, `b_j = [n_j, −n_jᵀp_j, c_j]`, `h_θ: R³ → R¹⁶` | 6,480 |
 
-Every learned variant starts equal to A0: the last layer of each correction, and A3's `c_j`, are zero-initialized, so any improvement is learned. Code: `src/moe_sdf/experts.py` (PR #4) or `person_a.py`.
+Every learned variant starts equal to A0: the last layer of each correction, and A3's `c_j`, are zero-initialized, so any improvement is learned. Code: `src/moe_sdf/experts.py` (expert banks) and `src/moe_sdf/sampling.py` (samplers and curvature); Person A's original implementation is `person_a.py`.
 
 ### 3.2 Expert sampling (Person A)
 
