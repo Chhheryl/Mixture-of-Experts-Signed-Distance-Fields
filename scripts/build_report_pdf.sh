@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build docs/report.pdf from docs/report.md: pandoc renders styled HTML
 # (docs/report.css), then headless Chrome prints it to PDF. Figures are read
-# from docs/figures/; links stay clickable.
+# from docs/figures/; links stay clickable. Math ($...$, $$...$$) is typeset
+# with KaTeX, which pandoc downloads and embeds, so the build needs network.
 #
 # Usage: ./scripts/build_report_pdf.sh
 # Needs: pandoc >= 3, Google Chrome (or set CHROME=/path/to/chrome).
@@ -13,7 +14,7 @@ HTML=docs/report.html
 
 pandoc docs/report.md \
   --from markdown-implicit_figures+lists_without_preceding_blankline \
-  --to html5 --standalone --embed-resources \
+  --to html5 --standalone --embed-resources --math-method=katex \
   --resource-path=docs \
   --css docs/report.css \
   --metadata title="Mixture-of-Experts Signed Distance Fields" \

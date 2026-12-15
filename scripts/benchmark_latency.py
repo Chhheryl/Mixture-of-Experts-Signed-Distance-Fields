@@ -16,6 +16,7 @@ from time import perf_counter
 
 import torch
 
+from moe_sdf.experts import make_bank
 from moe_sdf.models import (
     AnchorKernelLinearSDF,
     AnchorKernelRouter,
@@ -71,6 +72,12 @@ def main():
     parser.add_argument("--max-dense-k", type=int, default=32768)
     parser.add_argument("--max-retrieval-k", type=int, default=4096)
     parser.add_argument("--output", type=Path, default=Path("results/timing/latency_idle.csv"))
+    parser.add_argument("--a3", action="store_true",
+                        help="also time A3 (separable) experts: the exact anchor-kernel cache "
+                             "and dense anchor-kernel / learned attention")
+    parser.add_argument("--max-dense-a3-k", type=int, default=4096,
+                        help="largest K for dense A3 timing (its [B, K, d] basis product "
+                             "needs about B*K*80 bytes)")
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
     generator = torch.Generator().manual_seed(0)
@@ -134,6 +141,24 @@ def main():
                 cached.build_cache(points, normals)
             record("anchor_kernel_linear_cache", K, R, lambda: cached(queries),
                    (perf_counter() - start) * 1000)
+            if args.a3:
+                torch.manual_seed(0)
+                a3 = make_bank("a3", K).eval()
+                cached_a3 = AnchorKernelLinearSDF(router, a3).eval()
+                start = perf_counter()
+                with torch.no_grad():
+                    cached_a3.build_cache(points, normals)
+                record("a3_anchor_kernel_linear_cache", K, R, lambda: cached_a3(queries),
+                       (perf_counter() - start) * 1000)
+                if K <= args.max_dense_a3_k:
+                    dense_a3 = MixtureSDF(a3, router).eval()
+                    record("a3_anchor_kernel_dense", K, R,
+                           lambda: dense_a3(queries, points, normals))
+        if args.a3 and K <= args.max_dense_a3_k:
+            torch.manual_seed(0)
+            learned_a3 = MixtureSDF(make_bank("a3", K), dense["learned"]).eval()
+            record("a3_learned_dense", K, None,
+                   lambda: learned_a3(queries, points, normals))
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", newline="") as stream:
