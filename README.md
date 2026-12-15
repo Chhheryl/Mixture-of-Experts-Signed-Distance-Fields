@@ -192,6 +192,17 @@ All results below use seed 0, the stage-0 shapes and the fixed `DistanceRouter`,
 
    All timings are on CPU, and peak memory is measured on GPU only.
 
+### Package modules (moved from `person_a.py`)
+
+The expert banks, samplers and curvature are also importable from the package, so other code doesn't need `person_a.py` on the path:
+
+| Module | Contents |
+|---|---|
+| `moe_sdf.experts` | `IndependentExperts` (A1), `SharedConditionalExperts` (A2), `SeparableExperts` (A3), `make_bank("a0"–"a3", K, curvature)` |
+| `moe_sdf.sampling` | `surface_variation`, the five samplers, `SAMPLERS` |
+
+Parameter names are unchanged, so `person_a.py` checkpoints load with `load_state_dict`. Differences: A1 and A2 add `forward_selected` (top-m / retrieval routers evaluate only the routed experts), and A3 subclasses `SeparableExpertBank`, so the exact anchor-kernel cache uses it directly (`factors()` is kept). Tests check that outputs and sampler indices match `person_a.py` exactly. `person_a.py` and the notebook are unchanged; they can switch to these imports once agreed.
+
 ## Next steps
 
 1. ~~Run the analytic sphere tests; then train the MLP on sphere queries.~~ Done (Person A).

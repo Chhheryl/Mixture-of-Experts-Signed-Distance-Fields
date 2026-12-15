@@ -505,30 +505,58 @@ def test_person_a_separable_experts_are_cached_exactly():
     assert torch.allclose(cached(queries), dense, atol=1e-5)
 
 
-@pytest.mark.parametrize("variant", ["a1", "a2"])
-def test_person_a_forward_selected_matches_dense(variant):
-    """A1/A2 forward_selected equals forward().gather, with finite second-order grads."""
+def _import_person_a():
     import sys
     from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    for path in (str(root), str(root / "scripts")):
-        if path not in sys.path:
-            sys.path.insert(0, path)
-    pytest.importorskip("person_a")
-    import torch.nn.functional as F
-    import person_a_experts
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    return pytest.importorskip("person_a")
 
-    torch.manual_seed(0)
-    K, m = 24, 5
+
+def _expert_setup(K=24, seed=0):
+    import torch.nn.functional as F
+    torch.manual_seed(seed)
     points = F.normalize(torch.randn(K, 3), dim=-1) * 0.5
-    normals = F.normalize(points, dim=-1)
-    if variant == "a1":
-        bank = person_a_experts.SelectedIndependentExperts(K)
-    else:
-        bank = person_a_experts.SelectedSharedConditionalExperts(torch.rand(K) * 0.3, hidden=16)
+    return points, F.normalize(points, dim=-1), torch.rand(K) * 0.3
+
+
+def _perturb(bank):
     with torch.no_grad():  # make the zero-initialised corrections non-zero
         for parameter in bank.parameters():
             parameter.add_(0.1 * torch.randn_like(parameter))
+    return bank
+
+
+@pytest.mark.parametrize("variant", ["a1", "a2", "a3"])
+def test_package_expert_banks_match_person_a(variant):
+    """moe_sdf.experts reproduces person_a.py exactly and loads its state dicts."""
+    person_a = _import_person_a()
+    from moe_sdf import experts
+    K = 24
+    points, normals, curvature = _expert_setup(K)
+    original = _perturb({
+        "a1": lambda: person_a.IndependentExperts(K),
+        "a2": lambda: person_a.SharedConditionalExperts(curvature, hidden=16),
+        "a3": lambda: person_a.SeparableExperts(K),
+    }[variant]())
+    moved = experts.make_bank(variant, K, curvature, a2_hidden=16)
+    moved.load_state_dict(original.state_dict())
+    queries = torch.rand(50, 3) * 2 - 1
+    assert torch.allclose(moved(queries, points, normals), original(queries, points, normals), atol=1e-6)
+    if variant == "a3":
+        for new, old in zip(moved.factors(queries, points, normals),
+                            original.factors(queries, points, normals)):
+            assert torch.allclose(new, old)
+
+
+@pytest.mark.parametrize("variant", ["a1", "a2"])
+def test_package_forward_selected_matches_dense(variant):
+    """A1/A2 forward_selected equals forward().gather, with finite second-order grads."""
+    from moe_sdf import experts
+    K, m = 24, 5
+    points, normals, curvature = _expert_setup(K)
+    bank = _perturb(experts.make_bank(variant, K, curvature, a2_hidden=16))
     queries = (torch.rand(40, 3) * 2 - 1).requires_grad_(True)
     indices = torch.stack([torch.randperm(K)[:m] for _ in range(len(queries))])
     selected = bank.forward_selected(queries, points, normals, indices)
@@ -537,3 +565,37 @@ def test_person_a_forward_selected_matches_dense(variant):
     gradient = torch.autograd.grad(selected.sum(), queries, create_graph=True)[0]
     gradient.norm(dim=-1).sum().backward()
     assert all(torch.isfinite(p.grad).all() for p in bank.parameters() if p.grad is not None)
+
+
+def test_package_a3_is_cached_exactly():
+    """SeparableExperts is a SeparableExpertBank, so the anchor cache needs no adapter."""
+    from moe_sdf import experts
+    from moe_sdf.models import AnchorKernelLinearSDF, AnchorKernelRouter, SeparableExpertBank
+    K = 32
+    points, normals, _ = _expert_setup(K)
+    bank = _perturb(experts.SeparableExperts(K))
+    assert isinstance(bank, SeparableExpertBank) and bank.basis_dim == 20
+    queries = torch.rand(300, 3) * 2 - 1
+    router = AnchorKernelRouter(torch.randn(64, 3) * 0.5)
+    dense = MixtureSDF(bank, router)(queries, points, normals)
+    cached = AnchorKernelLinearSDF(router, bank)
+    cached.build_cache(points, normals)
+    assert torch.allclose(cached(queries), dense, atol=1e-5)
+
+
+def test_package_samplers_match_person_a():
+    """moe_sdf.sampling reproduces person_a.py's samplers and curvature exactly."""
+    person_a = _import_person_a()
+    from moe_sdf import sampling
+    from moe_sdf.data import select_experts
+    import torch.nn.functional as F
+    torch.manual_seed(0)
+    points = F.normalize(torch.randn(600, 3), dim=-1) * torch.tensor([1.0, 0.6, 0.3])
+    curvature = sampling.surface_variation(points)
+    assert torch.equal(curvature, person_a.surface_variation(points))
+    for name, sampler in sampling.SAMPLERS.items():
+        ids = sampler(points, 32, 7, curvature)
+        assert torch.equal(ids, person_a.SAMPLERS[name](points, 32, 7, curvature)), name
+        assert len(torch.unique(ids)) == 32, name
+    reference_ids = select_experts(points, points, 32, torch.Generator().manual_seed(7))[2]
+    assert torch.equal(sampling.uniform_sampler(points, 32, 7), reference_ids)
