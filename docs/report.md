@@ -9,7 +9,7 @@ We replace the global MLP that regresses a signed distance field (SDF) with a mi
 1. Learned corrections are essential, and with independent per-expert MLPs (A1) the mixture beats the global MLP. A1 with the anchor-kernel router has 35% lower error (MAE 0.0049 vs 0.0075) and wins on all 10 Thingi10K meshes; A1 with the distance router does so with a third fewer parameters on 9 of 10. Separable corrections (A3) cut the tangent-plane mixture's error 2.2–2.4× but stay behind the MLP: about 10% on Thingi10K and 32% on ShapeNet airplanes, where the MLP wins on every shape. A shared conditional MLP (A2) does worse than either.
 2. Learned routing beats fixed distance weighting only after proper training. An undertrained learned router was indistinguishable from uniform weighting.
 3. Approximating a trained softmax router with random or elu+1 features after training fails (error 0.29–0.73), because trained attention is very sharp. Instead we train a router whose kernel factorizes exactly (the *anchor kernel*). With separable experts its cached form matches the full model to about 1e-7 and answers queries in constant time: about 2.2 ms per 4,096 queries from K = 16 to K = 32,768, versus 476 ms for dense attention at K = 32,768.
-4. Farthest-point and k-means expert placement beat uniform random sampling on the analytic shapes (about 35% lower near-surface error at K = 64).
+4. Farthest-point and k-means expert placement beat uniform random sampling for flat experts on the analytic shapes (about 35% lower near-surface error at K = 64). With A3 corrections and a trained router on Thingi10K, farthest-point placement gives no measurable gain (MAE 0.0080 vs 0.0081).
 
 ---
 
@@ -130,6 +130,10 @@ Learned routing beats distance weighting (H4): the learned router 0.086 vs 0.134
 
 MAE ± std is over all 30 runs (10 meshes × 3 seeds). "Beats MLP" counts meshes whose 3-seed mean MAE is below the global MLP's. Source: `results/thingi10k_subset/experts_10k/`, summarized by `scripts/summarize_experts.py` into `summary.csv`.
 
+![Thingi10K test MAE by router and expert bank, with the global MLP as a dashed line](figures/error_by_router.png)
+
+*Figure 1. Thingi10K test MAE for each router with each learned expert bank. Every A1 bar is below the global MLP; no A2 or A3 bar is. Spreads are in the table above.*
+
 - **Corrections matter most (H3).** With the anchor kernel, A3 cuts the flat-expert error from 0.0194 to 0.0082 (2.4×) and A1 cuts it to 0.0049 (4×).
 - **H1 is supported with A1.** Every A1 mixture beats the tuned global MLP on average. The best one, A1 with the anchor kernel, has 35% lower MAE, beats the MLP on all 10 meshes (per-mesh MAE ratio 0.37–0.82), and also has the best Chamfer, Hausdorff and IoU. This is not just a matter of size: A1 with the distance router has 33% fewer parameters than the MLP (22,592 vs 33,665) and still beats it on 9 of 10 meshes (ratio 0.46–1.35).
 - **A2 is the weakest learned bank.** Its best version (anchor kernel, 0.0086) ties A3 with the distance router, and with every other router it is 12–23% worse than A3 with the same router and does not beat the MLP on any mesh. A2 is also the smallest bank (2,913 parameters: one width-32 network shared by all experts), so it is probably capacity-limited; we did not test the original width 64, which Person A replaced with 32 to save CPU time. It was also the slowest to train, about twice A1's time per run. Its learning rate (1e-2) was chosen mainly by one validation mesh.
@@ -160,6 +164,10 @@ Same protocol as Thingi10K, with A0 and A3 experts only (A1/A2 were cut for time
 
 \*No surface was found in 6 of 30 runs; surface metrics average the other 24. A0 top-m and KD-tree (0.095, 0.103) are omitted; they rank as on Thingi10K. Source: `results/shapenet_subset/summary.csv`.
 
+![Reconstructions of one ShapeNet airplane by the global MLP and three mixtures](figures/airplane.png)
+
+*Figure 2. Marching-cubes reconstructions (128³) of airplane 350d12f5, seed 0, whose errors are close to the ShapeNet averages. The global MLP keeps the engines and thin wing tips; A3 with the distance router keeps the overall shape but rounds thin parts; flat A0 experts with the anchor kernel lose the fine structure; A0 with the learned softmax router fails, producing a large spurious surface (the Hausdorff ≈ 1 failure in the table). The models were retrained with `--save-meshes` and reproduce the committed seed-0 MAE and IoU exactly (`results/shapenet_subset/figure/`).*
+
 - **The global MLP wins on airplanes.** The best mixture, A3 with the distance router, has 32% higher MAE and does not beat the MLP on any airplane (per-mesh ratio 1.05–1.54). The gap is larger than on Thingi10K (about 10%). Airplanes are mostly thin, smooth sheets, which one network represents compactly; we did not test whether A1 closes this gap.
 - **Corrections still matter most (H3).** A3 cuts the anchor kernel's error 2.2× (0.0179 → 0.0080) and the learned routers' about 10× (0.09 → 0.0085). With flat experts, every router except the anchor kernel produces Hausdorff errors around 1, i.e. spurious surface fragments far from the plane.
 - **Router ranking with A3.** Distance, anchor kernel and distance-modulated are within 7% of each other; the sparse routers (KD-tree, top-m) and uniform weighting are 15–30% worse. Distance modulation did not help over plain distance weighting here, unlike on Thingi10K.
@@ -177,7 +185,17 @@ Person A's study on the analytic shapes (A0 experts, distance router with its te
 | Curvature | 0.106 | 0.0343 | 0.0092 | 0.185 / 0.516 |
 | Curvature-weighted FPS | 0.080 | 0.0225 | 0.0059 | 0.148 / 0.321 |
 
-FPS and k-means beat uniform sampling at every K, by about 35% at K = 64 (H2). They spread experts out, raising the minimum gap between experts from 0.03 to 0.29. Pure curvature sampling clumps experts and is worse than uniform. Curvature-weighted FPS covers high-curvature regions best but does not beat plain FPS. *A check on Thingi10K (FPS vs uniform, A3 + anchor kernel) is pending (issue #5).*
+FPS and k-means beat uniform sampling at every K, by about 35% at K = 64 (H2). They spread experts out, raising the minimum gap between experts from 0.03 to 0.29. Pure curvature sampling clumps experts and is worse than uniform. Curvature-weighted FPS covers high-curvature regions best but does not beat plain FPS.
+
+**Check on Thingi10K.** Person A repeated the comparison on real meshes with a learned bank and a trained router: A3 + anchor kernel, K = 64, 10 meshes, seed 0, final protocol. Because a rerun on a second machine changes single-seed results (Sec. 7), the default placement was rerun on the same machine as a control (`results/sampling_thingi/`):
+
+| Placement (A3 + anchor kernel) | MAE ± std | Chamfer-L1 | IoU | Better than control |
+|---|---|---|---|---|
+| Default uniform, Sec. 5.2 runs (seed 0) | 0.0083 ± 0.0043 | 0.0151 | 0.734 | — |
+| Default uniform, same-machine control | 0.0081 ± 0.0043 | 0.0154 | 0.733 | — |
+| FPS | 0.0080 ± 0.0042 | 0.0150 | 0.736 | 7 / 10 meshes |
+
+FPS is within noise of uniform placement here: geometric-mean MAE ratio 0.99, Wilcoxon signed-rank p = 0.32. It is worst on the thin shell 61792 (+18%). So H2 holds for flat experts with a fixed router but is not measurable with learned corrections and a trained router, which plausibly compensate for uneven placement. Confirming this would need more seeds and a K sweep, which we did not run.
 
 ### 5.5 Expert ablation on analytic shapes (Person A)
 
@@ -191,7 +209,7 @@ Near-surface MAE, K = 64 uniform experts, distance router, 1 seed (Person A's de
 | A2 | **0.0028** | 0.0035 | 0.0021 |
 | A3 | 0.0120 | 0.0021 | 0.0026 |
 
-On these simple shapes A1 and A2 beat the global MLP on two of three shapes. Sec. 5.2 confirms this for A1 on real meshes but not for A2.
+On these simple shapes A1 and A2 beat the global MLP on two of three shapes. Person A also found that A0's error grows 10–20× from the best- to the worst-covered fifth of queries, and that the learned corrections flatten this curve. Sec. 5.2 confirms this for A1 on real meshes but not for A2.
 
 ## 6. Efficiency (H6)
 
@@ -220,6 +238,10 @@ The cached anchor kernel matches its full model to at most 6e-8 (A0) and 7.5e-8 
 
 The cached query time is flat from K = 16 to 32,768, and the cache is faster than dense attention from about K = 256 on (220× at K = 32,768). The global MLP takes 1.73 ms. With A3 the basis grows from d = 4 to d = 20, which adds `h_θ(x)` and an R×20 product per query. That is still independent of K, but we did not re-time it.
 
+![Query time vs number of experts for dense attention, KD-tree retrieval and the anchor-kernel cache](figures/latency_vs_k.png)
+
+*Figure 3. Median time per 4,096 queries on an idle machine (`results/timing/latency_idle.csv`). Dense attention grows linearly with K, KD-tree retrieval grows slowly (it was not timed past K = 4,096), and the anchor-kernel cache stays at about 2 ms.*
+
 ### 6.3 Scaling with K (sphere, A0 experts)
 
 | K | Distance | Learned softmax | Anchor kernel |
@@ -245,13 +267,14 @@ The softmax router keeps improving with K and matches the global MLP (0.0058) at
   - There are 3 seeds rather than 5.
   - Each model is trained per shape; there is no cross-shape generalization.
 - **Studies not run.** No sparse-routing sweep over m (only m = 16) and no anchor-count or basis-size sweep with learned experts.
-- **Unverified claims.** The sampling result is from analytic shapes, with a Thingi check pending. A3 latency was not re-measured.
+- **Unverified claims.** The Thingi10K sampling check uses one seed and one K. A3 latency was not re-measured.
+- **Cross-machine reproducibility.** Runs are deterministic on one machine (rerunning the default configuration reproduced our MAE exactly), but not across machines. Person A's rerun of the default A3 + anchor-kernel configuration on an Apple M1 with PyTorch 2.15 changed single-seed per-mesh MAE by 1–10% on nine meshes and by 33% on mesh 46579, although the 10-mesh mean barely moved (0.0081 vs 0.0083). Single-seed differences of a few percent are therefore not meaningful; every comparison in Sec. 5 is made within one machine.
 - **Protocol mismatch.** Person A's analytic ablation (Sec. 5.5) uses a different training protocol from the final comparison, so its numbers are not directly comparable with Secs. 5.1–5.3.
 - **Timing conditions.** Training-time and latency numbers from the parallel training runs were measured under heavy load. Only Sec. 6.2 timings were taken on an idle machine.
 
 ## 8. Conclusion
 
-A mixture of local tangent-plane experts with attention is a viable SDF representation, but its accuracy depends almost entirely on the learned corrections. With independent per-expert MLPs (A1) it beats a tuned global MLP on real meshes: 35% lower error with the anchor-kernel router, better on all 10 Thingi10K meshes. With separable corrections (A3) it comes within about 10% of the MLP on Thingi10K (32% on the thin, smooth ShapeNet airplanes) while being 5× smaller and supporting the exact constant-time cache. Accuracy and speed therefore come from different expert banks; no single model has both. A shared conditional MLP (A2) was the weakest learned bank, probably because one width-32 network shared by all experts lacks capacity. On routing, learned attention beats distance weighting, and distance modulation helps further. The main efficiency contribution is the anchor kernel: trained for factorization rather than approximated afterwards, it gives exact linear attention whose query time does not grow with K (2.2 ms at K = 32,768). Approximating softmax after training fails because trained attention is too sharp. FPS and k-means placement beat uniform sampling.
+A mixture of local tangent-plane experts with attention is a viable SDF representation, but its accuracy depends almost entirely on the learned corrections. With independent per-expert MLPs (A1) it beats a tuned global MLP on real meshes: 35% lower error with the anchor-kernel router, better on all 10 Thingi10K meshes. With separable corrections (A3) it comes within about 10% of the MLP on Thingi10K (32% on the thin, smooth ShapeNet airplanes) while being 5× smaller and supporting the exact constant-time cache. Accuracy and speed therefore come from different expert banks; no single model has both. A shared conditional MLP (A2) was the weakest learned bank, probably because one width-32 network shared by all experts lacks capacity. On routing, learned attention beats distance weighting, and distance modulation helps further. The main efficiency contribution is the anchor kernel: trained for factorization rather than approximated afterwards, it gives exact linear attention whose query time does not grow with K (2.2 ms at K = 32,768). Approximating softmax after training fails because trained attention is too sharp. FPS and k-means placement beat uniform sampling for flat experts, but with learned corrections and a trained router the gain is not measurable.
 
 ## Appendix: reproducing the results
 
@@ -262,6 +285,11 @@ python scripts/train_router_comparisons.py --mesh data/thingi10k_subset/meshes/*
     --experiment-name thingi_final_10k --output results/thingi10k_subset/final_10k.csv
 ./scripts/run_expert_comparison.sh          # routers x A1-A3 on Thingi10K
 PHASE=base ./scripts/run_shapenet_comparison.sh
+python scripts/train_router_comparisons.py --mesh <mesh> --seeds 0 --methods anchor_kernel --experts a3 \
+    --expert-learning-rate 0.003 --expert-sampler fps --shape-metrics ...   # Sec. 5.4 check, per mesh
+python scripts/summarize_experts.py --experts-dir results/thingi10k_subset/experts_10k \
+    --reference results/thingi10k_subset/final_10k.csv --output results/thingi10k_subset/experts_10k/summary.csv
+python scripts/make_figures.py
 python scripts/benchmark_latency.py         # on an idle machine
 pytest -q
 ```

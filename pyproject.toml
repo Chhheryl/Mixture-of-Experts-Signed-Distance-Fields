@@ -6,10 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "moe-sdf"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "scikit-image>=0.21", "scipy>=1.10", "torch>=2.1", "trimesh>=4.0"]
+dependencies = ["numpy>=1.24", "pandas>=2.0", "rtree>=1.0", "scikit-image>=0.21", "scipy>=1.10", "torch>=2.1", "trimesh>=4.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+figures = ["matplotlib>=3.7"]
 shapenet = ["libigl>=2.5"]
 
 [tool.setuptools.packages.find]
