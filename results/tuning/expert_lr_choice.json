@@ -1,0 +1,73 @@
+{
+  "rule": "lowest mean final validation MAE, finite runs only",
+  "choice": {
+    "a1": 0.003,
+    "a2": 0.01,
+    "a3": 0.003
+  },
+  "table": [
+    {
+      "experts": "a1",
+      "expert_lr": 0.001,
+      "mean_final_validation_mae": 0.0058727470653441504,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a1",
+      "expert_lr": 0.003,
+      "mean_final_validation_mae": 0.005160741546812134,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a1",
+      "expert_lr": 0.01,
+      "mean_final_validation_mae": 0.005775334391122017,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a2",
+      "expert_lr": 0.001,
+      "mean_final_validation_mae": 0.0105435819520304,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a2",
+      "expert_lr": 0.003,
+      "mean_final_validation_mae": 0.009715731876591784,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a2",
+      "expert_lr": 0.01,
+      "mean_final_validation_mae": 0.008236332098022067,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a3",
+      "expert_lr": 0.001,
+      "mean_final_validation_mae": 0.008718927778924449,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a3",
+      "expert_lr": 0.003,
+      "mean_final_validation_mae": 0.008526396510812084,
+      "runs": 6,
+      "all_finite": true
+    },
+    {
+      "experts": "a3",
+      "expert_lr": 0.01,
+      "mean_final_validation_mae": 0.00925685395486645,
+      "runs": 6,
+      "all_finite": true
+    }
+  ]
+}

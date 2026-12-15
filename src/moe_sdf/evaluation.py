@@ -115,8 +115,12 @@ def _predict_chunked(prediction_fn, points: Tensor, chunk_size: int, device) -> 
 
 def surface_metrics(prediction_fn, reference: ShapeReference, resolution: int = 128,
                     surface_samples: int | None = None, chunk_size: int = 65_536,
-                    seed: int = 0, device="cpu") -> ShapeMetrics:
+                    seed: int = 0, device="cpu", mesh_path=None) -> ShapeMetrics:
     """Marching-cubes surface metrics for a negative-inside SDF predictor.
+
+    If ``mesh_path`` is given, the extracted surface is also written there (any
+    format trimesh can export, e.g. ``.ply``); nothing is written if no surface
+    is found.
 
     Extracts the zero level set on a ``resolution^3`` grid over the reference box,
     samples as many points as the reference holds, and reports symmetric
@@ -157,6 +161,8 @@ def surface_metrics(prediction_fn, reference: ShapeReference, resolution: int = 
                                            gradient_direction="ascent")
     vertices = vertices - extent
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    if mesh_path is not None and len(mesh.faces):
+        mesh.export(mesh_path)
     if len(mesh.faces) == 0 or mesh.area <= 0:
         return ShapeMetrics(nan, nan, nan, nan, iou, False, len(vertices),
                             perf_counter() - start)

@@ -1,0 +1,19 @@
+Mon Dec 14 01:32:47 EST 2026 tuning finished
+{"a1": 0.003, "a2": 0.01, "a3": 0.003}
+{'experts': 'a1', 'expert_lr': 0.001, 'mean_final_validation_mae': np.float64(0.0058727470653441504), 'runs': 6, 'all_finite': True}
+{'experts': 'a1', 'expert_lr': 0.003, 'mean_final_validation_mae': np.float64(0.005160741546812134), 'runs': 6, 'all_finite': True}
+{'experts': 'a1', 'expert_lr': 0.01, 'mean_final_validation_mae': np.float64(0.005775334391122017), 'runs': 6, 'all_finite': True}
+{'experts': 'a2', 'expert_lr': 0.001, 'mean_final_validation_mae': np.float64(0.0105435819520304), 'runs': 6, 'all_finite': True}
+{'experts': 'a2', 'expert_lr': 0.003, 'mean_final_validation_mae': np.float64(0.009715731876591784), 'runs': 6, 'all_finite': True}
+{'experts': 'a2', 'expert_lr': 0.01, 'mean_final_validation_mae': np.float64(0.008236332098022067), 'runs': 6, 'all_finite': True}
+{'experts': 'a3', 'expert_lr': 0.001, 'mean_final_validation_mae': np.float64(0.008718927778924449), 'runs': 6, 'all_finite': True}
+{'experts': 'a3', 'expert_lr': 0.003, 'mean_final_validation_mae': np.float64(0.008526396510812084), 'runs': 6, 'all_finite': True}
+{'experts': 'a3', 'expert_lr': 0.01, 'mean_final_validation_mae': np.float64(0.00925685395486645), 'runs': 6, 'all_finite': True}
+Mon Dec 14 01:32:48 EST 2026 start a3 (expert lr 0.003)
+Mon Dec 14 02:09:12 EST 2026 done a3
+Mon Dec 14 02:09:12 EST 2026 start a1 (expert lr 0.003) and a2 (expert lr 0.01)
+Mon Dec 14 12:43:31 EST 2026 machine restarted ~05:16; relaunching resumable per-seed runs
+Mon Dec 14 12:43:31 EST 2026 start a3
+Mon Dec 14 12:43:31 EST 2026 done a3
+Mon Dec 14 12:43:31 EST 2026 start a1 (expert lr 0.003) and a2 (expert lr 0.01)
+Mon Dec 14 18:53:01 EST 2026 done a1 a2
