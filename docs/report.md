@@ -15,7 +15,9 @@ Data Mining, Fall 2026 — Project 2
 - Designed and implemented the four expert banks (Sec. 3.1): flat tangent planes (A0), independent per-expert MLPs (A1), a shared MLP conditioned on curvature and a learned expert embedding (A2), and the separable bank (A3) whose form makes the exact linear-attention cache possible. Zero-initialized every correction so each learned bank starts equal to A0.
 - Implemented the five expert samplers (uniform, farthest-point, k-means, curvature, and curvature-weighted farthest-point, an extension of ours) and the surface-variation curvature estimate (Sec. 3.2).
 - Ran the analytic-shape studies (sphere, box, torus): the sampling study across K and the expert ablation (Secs. 5.4, 5.5), plus the coverage analysis and the early pipeline checks. Wrote the preprocessing utilities for ShapeNet and Thingi10K.
-- Ran the Thingi10K sampling check with a same-machine control and a significance test (Sec. 5.4), found the cross-machine reproducibility issue (Sec. 7), and drafted the experts and sampling text.
+- Tested whether the sampling result carries over to real meshes: compared farthest-point with the default placement on all 10 Thingi10K meshes (A3 experts, anchor-kernel router), against a control run on the same machine, with a Wilcoxon signed-rank test (Sec. 5.4).
+- In the process, found that results are not exactly reproducible across machines, which sets how small a difference our single-seed comparisons can resolve (Sec. 7).
+- Drafted the text on expert banks and sampling.
 
 ## Code and materials
 
