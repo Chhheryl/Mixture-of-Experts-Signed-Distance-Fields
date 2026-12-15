@@ -4,14 +4,14 @@ Data Mining, Fall 2026 — Project 2
 
 ## Team contributions
 
-**[Full name], UNI [uni] — routing, aggregation, efficient inference, and the final experiments.**
+**Cheryl Yan, UNI sy3199 — routing, aggregation, efficient inference, and the final experiments.**
 - Built the shared code base (`src/moe_sdf`): the data contracts (tensor shapes, coordinate normalization to [−1, 1]³, negative-inside sign convention, fixed splits), mesh loading and SDF query sampling, the global-MLP baselines, the training loop, and the evaluation code (SDF error, Eikonal error, latency, and the marching-cubes Chamfer, Hausdorff, normal-consistency and IoU metrics).
 - Designed and implemented all routers (Sec. 3.3): uniform, distance, learned softmax, distance-modulated, top-m, and KD-tree retrieval. Diagnosed and fixed the undertrained learned router.
 - Designed the efficient-inference method (Secs. 3.4, 6): showed that approximating a trained softmax after training fails, and developed the anchor-kernel router with its exact, K-independent cache, the separable-expert interface it relies on, and the load-balancing penalty that prevents collapse.
 - Integrated the expert banks into the training pipeline (including sparse evaluation of A1/A2) and moved the expert and sampler code into the package.
 - Selected the Thingi10K subset, prepared and repaired the ShapeNet airplanes, tuned the learning rates of the baseline, routers and expert banks, and ran the final comparisons: routers with flat experts, routers × A1–A3 on Thingi10K, ShapeNet, the K/R sweeps, and the idle-machine latency benchmark.
 
-**[Full name], UNI [uni] — expert representation and sampling.**
+**Ian Dickinson, UNI id2452 — expert representation and sampling.**
 - Designed and implemented the four expert banks (Sec. 3.1): flat tangent planes (A0), independent per-expert MLPs (A1), a shared MLP conditioned on curvature and a learned expert embedding (A2), and the separable bank (A3) whose form makes the exact linear-attention cache possible. Zero-initialized every correction so each learned bank starts equal to A0.
 - Implemented the five expert samplers (uniform, farthest-point, k-means, curvature, and curvature-weighted farthest-point, an extension of ours) and the surface-variation curvature estimate (Sec. 3.2).
 - Ran the analytic-shape studies (sphere, box, torus): the sampling study across K and the expert ablation (Secs. 5.4, 5.5), plus the coverage analysis and the early pipeline checks. Wrote the preprocessing utilities for ShapeNet and Thingi10K.
