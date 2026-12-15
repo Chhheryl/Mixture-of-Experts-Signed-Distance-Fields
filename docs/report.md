@@ -285,7 +285,19 @@ The cached anchor kernel matches its full model to at most 6e-8 (A0) and 7.5e-8 
 | 4,096 | 64.3 ms | 16.4 ms | 2.19 ms | 2.0 ms |
 | 32,768 | 476 ms | — | 2.17 ms | 19.4 ms |
 
-The cached query time is flat from K = 16 to 32,768, and the cache is faster than dense attention from about K = 256 on (220× at K = 32,768). The global MLP takes 1.73 ms. With A3 the basis grows from d = 4 to d = 20, which adds `h_θ(x)` and an R×20 product per query. That is still independent of K, but we did not re-time it.
+The cached query time is flat from K = 16 to 32,768, and the cache is faster than dense attention from about K = 256 on (220× at K = 32,768). The global MLP takes 1.73 ms.
+
+**With A3 experts.** A3's basis grows from d = 4 to d = 20, which adds `h_θ(x)` and an R×20 product per query. We timed it on a second machine (Apple M1, 8 cores, PyTorch 2.15, 4 threads, near idle; `results/timing/latency_idle_a3.csv`), together with A0 so the two are comparable. Absolute times differ from the M4 table above (the global MLP takes 2.62 ms here), so compare within this table only:
+
+| K | Dense learned, A3 | Dense anchor kernel, A3 | Anchor cache, A0 | Anchor cache, A3 | A3 cache build |
+|---|---|---|---|---|---|
+| 16 | 1.51 ms | 5.50 ms | 3.54 ms | 4.92 ms | 0.27 ms |
+| 64 | 1.76 ms | 5.52 ms | 3.86 ms | 5.01 ms | 0.20 ms |
+| 512 | 5.89 ms | 10.6 ms | 4.16 ms | 5.75 ms | 0.94 ms |
+| 4,096 | 35.3 ms | 41.0 ms | 4.18 ms | 5.81 ms | 4.2 ms |
+| 32,768 | — | — | 4.18 ms | 5.76 ms | 31.7 ms |
+
+The A3 cache is also flat in K (4.9–5.8 ms from K = 16 to 32,768), at about 1.4× the A0 cache. It beats dense A3 attention with the learned router from about K = 512 and with the anchor kernel at every K. At our working K = 64, though, it is about 1.9× slower than the global MLP (5.0 vs 2.6 ms) and 2.8× slower than dense learned attention. Dense A3 was not timed at K = 32,768, where its [B, K, 20] basis product needs about 10 GB.
 
 ![Query time vs number of experts for dense attention, KD-tree retrieval and the anchor-kernel cache](figures/latency_vs_k.png)
 
@@ -313,8 +325,8 @@ The softmax router keeps improving with K and matches the global MLP (0.0058) at
 | H3 | Nonlinear corrections help first-order experts | Supported everywhere: 2.2–4× lower error on real meshes, 2.5–55× on analytic shapes. |
 | H4 | Learned attention beats distance weighting | Only with flat experts (8% over a tuned distance router). Reversed with learned experts (Sec. 5.2). |
 | H5 | Distance modulation helps | With flat experts (28% over the learned router) and with A3 on Thingi10K. Not with A1 (tie), A2, or A3 on ShapeNet. |
-| H6 | Separability plus linear attention removes K from the query cost | Supported: the anchor-kernel cache is exact and its query time is flat from K = 16 to 32,768 (measured with A0; A3 not re-timed). |
-| H7 | The integrated model improves the accuracy–efficiency trade-off | Not by a single model. The most accurate model (A1 + anchor kernel) costs O(K) per query. The constant-time model (A3 + anchor cache) is about 10% less accurate than the global MLP, and at K = 64 the cache (1.95 ms with A0) is not faster than the MLP (1.73 ms). The cache pays off against dense attention only from about K = 256. |
+| H6 | Separability plus linear attention removes K from the query cost | Supported: the anchor-kernel cache is exact and its query time is flat from K = 16 to 32,768, with A0 and with A3 (A3 about 1.4× the cost of A0). |
+| H7 | The integrated model improves the accuracy–efficiency trade-off | Not by a single model. The most accurate model (A1 + anchor kernel) costs O(K) per query. The constant-time model (A3 + anchor cache) is about 10% less accurate than the global MLP, and at K = 64 its cache is about 1.9× slower than the MLP (5.0 vs 2.6 ms on the M1; Sec. 6.2). The cache pays off against dense attention only from about K = 256 (A0) or K = 512 (A3). |
 
 **Failure modes we found and fixed.**
 - *Undertrained routers.* With 300 steps at lr 1e-4, and the temperature not passed through, the learned router was exactly uniform (entropy ln 64). Proper training made it better than distance routing with flat experts: 0.086 vs 0.134 at τ = 0.1, and 0.086 vs 0.093 once τ is tuned (Sec. 5.1).
@@ -329,7 +341,7 @@ The softmax router keeps improving with K and matches the global MLP (0.0058) at
   - Each model is trained per shape; there is no cross-shape generalization.
 - **Studies not run.** No sparse-routing sweep over m (only m = 16) and no anchor-count or basis-size sweep with learned experts.
 - **Router baselines.** The distance router used τ = 0.1 in all of Secs. 5.1–5.3. We tuned τ on validation afterwards for flat experts (τ = 0.003, which narrows the learned router's lead) and for A3 (τ = 0.1, unchanged), but not for A1 or A2 (Sec. 5.1). The learned router uses linear query and key maps (Sec. 3.3), so H4 and H5 are tested for that router only; a deeper query network might change them. The anchor kernel has far more router parameters (34,816 vs 256), so its advantage mixes kernel design with capacity.
-- **Unverified claims.** The Thingi10K sampling check uses one seed and one K. A3 latency was not re-measured.
+- **Unverified claims.** The Thingi10K sampling check uses one seed and one K. A3 latency was measured on a different machine from the A0 latency table (Sec. 6.2).
 - **Cross-machine reproducibility.** Runs are deterministic on one machine (rerunning the default configuration reproduced our MAE exactly), but not across machines. Rerunning the default A3 + anchor-kernel configuration on a second machine (Apple M1, PyTorch 2.15) changed single-seed per-mesh MAE by 1–10% on nine meshes and by 33% on mesh 46579, although the 10-mesh mean barely moved (0.0081 vs 0.0083). Single-seed differences of a few percent are therefore not meaningful; every comparison in Sec. 5 is made within one machine.
 - **Protocol mismatch.** The analytic ablation (Sec. 5.5) uses a different training protocol from the final comparison, so its numbers are not directly comparable with Secs. 5.1–5.3.
 - **Training budget.** All models were trained for a fixed 10,000 steps at a constant learning rate, and none had fully converged (Figure 2). The global MLP was still improving about twice as fast as A1 at the end (6.7% vs 3.4% over the last 2,500 steps), and its validation curve is the noisiest, so its final number depends partly on where training stopped. A longer run or a learning-rate decay could narrow the gap to A1. Naively extrapolating the two late-training rates, the gap would close only after roughly 30,000 more steps, and both rates are still falling, so this is a rough guide at best; we did not test it. Tuning budgets were comparable: each model's learning rate was chosen from 3 values on validation error, and the MLP was additionally tried at 3,000 steps. No model's architecture was tuned.
@@ -376,6 +388,8 @@ python scripts/train_router_comparisons.py --mesh data/thingi10k_subset/meshes/*
     --experts tangent --temperature <τ> ...    # Sec. 5.1 τ sweep, τ in {0.3, 0.1, 0.03, 0.01, 0.003, 0.001}
 python scripts/make_figures.py
 python scripts/benchmark_latency.py         # on an idle machine
+python scripts/benchmark_latency.py --a3 --anchor-counts 256 --max-retrieval-k 0 \
+    --output results/timing/latency_idle_a3.csv   # Sec. 6.2, A3 timing
 pytest -q
 ```
 
