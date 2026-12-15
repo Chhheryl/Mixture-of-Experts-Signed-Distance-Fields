@@ -277,12 +277,17 @@ def shape_reference(path, args):
                                  seed=20_000 + args.seed)
 
 
-def add_shape_metrics(row, prediction_fn, args, reference):
+def add_shape_metrics(row, prediction_fn, args, reference, mesh_name=None):
     if reference is None:
         return
+    mesh_path = None
+    if args.save_meshes is not None and mesh_name is not None:
+        args.save_meshes.mkdir(parents=True, exist_ok=True)
+        mesh_path = args.save_meshes / f"{mesh_name}.ply"
     metrics = surface_metrics(prediction_fn, reference,
                               resolution=args.shape_resolution,
-                              seed=30_000 + args.seed, device=args.device)
+                              seed=30_000 + args.seed, device=args.device,
+                              mesh_path=mesh_path)
     row.update({f"shape_{key}": value for key, value in metrics.as_dict().items()})
 
 
@@ -431,7 +436,8 @@ def run_dataset(dataset_name, data, args, rows, linear_rows, curve_rows, referen
             rows[-1]["experts"] = row_experts
             rows[-1]["expert_sampler"] = args.expert_sampler
             rows[-1]["run_config"] = str(run_config_path)
-            add_shape_metrics(rows[-1], prediction_fn, args, reference)
+            add_shape_metrics(rows[-1], prediction_fn, args, reference,
+                              mesh_name=f"{slug}_{row_experts}_{name}_seed{args.seed}")
             if torch.device(args.device).type == "cuda":
                 rows[-1]["peak_cuda_memory_bytes"] = torch.cuda.max_memory_allocated(args.device)
 
@@ -546,6 +552,9 @@ def main():
     parser.add_argument("--shape-metrics", action="store_true",
                         help="add marching-cubes Chamfer/Hausdorff/normal/IoU metrics")
     parser.add_argument("--shape-resolution", type=int, default=128)
+    parser.add_argument("--save-meshes", type=Path, default=None,
+                        help="with --shape-metrics, also write each reconstructed surface "
+                             "as <mesh>_<experts>_<method>_seed<s>.ply into this directory")
     parser.add_argument("--shape-surface-samples", type=int, default=30_000)
     parser.add_argument("--shape-iou-samples", type=int, default=100_000)
     parser.add_argument("--shape-extent", type=float, default=1.1)

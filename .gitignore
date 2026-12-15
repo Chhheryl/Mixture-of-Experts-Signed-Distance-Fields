@@ -6,3 +6,4 @@ __pycache__/
 data/ShapeNet/
 data/thingi10k_subset/
 data/shapenet_subset/
+results/shapenet_subset/figure/meshes/

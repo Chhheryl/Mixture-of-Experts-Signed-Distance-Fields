@@ -338,6 +338,22 @@ def test_surface_metrics_on_exact_sphere():
     assert metrics.iou > 0.98
 
 
+def test_surface_metrics_can_save_the_extracted_mesh(tmp_path):
+    import trimesh
+    from moe_sdf.evaluation import surface_metrics
+    reference = _sphere_reference(count=2_000)
+    path = tmp_path / "sphere.ply"
+    metrics = surface_metrics(lambda q: q.norm(dim=-1, keepdim=True) - 1.0, reference,
+                              resolution=32, mesh_path=path)
+    mesh = trimesh.load(path)
+    assert metrics.surface_found and len(mesh.vertices) == metrics.mesh_vertices
+    assert abs(mesh.vertices.__abs__().max() - 1.0) < 0.05
+    missing = tmp_path / "missing.ply"
+    surface_metrics(lambda q: q.norm(dim=-1, keepdim=True) + 1.0, reference,
+                    resolution=16, mesh_path=missing)
+    assert not missing.exists()
+
+
 def test_surface_metrics_detect_wrong_radius_and_missing_surface():
     from moe_sdf.evaluation import surface_metrics
     reference = _sphere_reference()
