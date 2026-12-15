@@ -140,7 +140,7 @@ Building the cache costs $O(K R d)$ once per trained model. Each query costs $O(
 
 \*No surface was found in 17 of 30 uniform runs; surface metrics average the other 13. Source: `results/thingi10k_subset/final_10k.csv`.
 
-†The distance router's temperature was fixed at $\tau = 0.1$ in every run of Secs. 5.1–5.3. Because it has no trainable parameters, we later chose $\tau$ on validation MAE from {0.3, 0.1, 0.03, 0.01, 0.003, 0.001} (30 runs each, no surface metrics; `results/tuning/distance_temperature/`). Validation and test error are both nearly flat for $\tau$ ≤ 0.01. With learned experts the best temperature is different: for A3 + distance router, validation selects $\tau = 0.1$ from {1, 0.3, 0.1, 0.03, 0.01, 0.003} (180 runs, `results/tuning/distance_temperature_a3/`; test MAE 0.0087 at $\tau = 0.1$, 0.0102 at 0.01 and 0.0154 at 0.003). Flat experts need sharp, nearest-expert routing, while learned corrections work better with smoother blending. The distance rows of Secs. 5.2–5.3 therefore already use the tuned value for A3; A1 and A2 were not swept separately.
+†The distance router's temperature was fixed at $\tau = 0.1$ in every run of Secs. 5.1–5.3. Because it has no trainable parameters, we later chose $\tau$ on validation MAE from {0.3, 0.1, 0.03, 0.01, 0.003, 0.001} (30 runs each, no surface metrics; `results/tuning/distance_temperature/`). Validation and test error are both nearly flat for $\tau \le 0.01$. With learned experts the best temperature is different: for A3 + distance router, validation selects $\tau = 0.1$ from {1, 0.3, 0.1, 0.03, 0.01, 0.003} (180 runs, `results/tuning/distance_temperature_a3/`; test MAE 0.0087 at $\tau = 0.1$, 0.0102 at 0.01 and 0.0154 at 0.003). Flat experts need sharp, nearest-expert routing, while learned corrections work better with smoother blending. The distance rows of Secs. 5.2–5.3 therefore already use the tuned value for A3; A1 and A2 were not swept separately.
 
 | Distance-router $\tau$ | 1 | 0.3 | 0.1 | 0.03 | 0.01 | 0.003 | 0.001 |
 |------------------------|------|------|------|------|------|------|------|
@@ -358,10 +358,10 @@ A mixture of local tangent-plane experts with attention is a viable SDF represen
 1. J. J. Park, P. Florence, J. Straub, R. Newcombe, S. Lovegrove. DeepSDF: Learning Continuous Signed Distance Functions for Shape Representation. CVPR 2019.
 2. A. Gropp, L. Yariv, N. Haim, M. Atzmon, Y. Lipman. Implicit Geometric Regularization for Learning Shapes. ICML 2020.
 3. R. A. Jacobs, M. I. Jordan, S. J. Nowlan, G. E. Hinton. Adaptive Mixtures of Local Experts. Neural Computation 3(1), 1991.
-4. N. Shazeer, A. Mirhoseini, $K$. Maziarz, A. Davis, Q. Le, G. Hinton, J. Dean. Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer. ICLR 2017.
+4. N. Shazeer, A. Mirhoseini, K. Maziarz, A. Davis, Q. Le, G. Hinton, J. Dean. Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer. ICLR 2017.
 5. A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, Ł. Kaiser, I. Polosukhin. Attention Is All You Need. NeurIPS 2017.
 6. A. Katharopoulos, A. Vyas, N. Pappas, F. Fleuret. Transformers are RNNs: Fast Autoregressive Transformers with Linear Attention. ICML 2020.
-7. $K$. Choromanski, V. Likhosherstov, D. Dohan, X. Song, A. Gane, T. Sarlos, P. Hawkins, J. Davis, A. Mohiuddin, Ł. Kaiser, D. Belanger, L. Colwell, A. Weller. Rethinking Attention with Performers. ICLR 2021.
+7. K. Choromanski, V. Likhosherstov, D. Dohan, X. Song, A. Gane, T. Sarlos, P. Hawkins, J. Davis, A. Mohiuddin, Ł. Kaiser, D. Belanger, L. Colwell, A. Weller. Rethinking Attention with Performers. ICLR 2021.
 8. Y. Eldar, M. Lindenbaum, M. Porat, Y. Y. Zeevi. The Farthest Point Strategy for Progressive Image Sampling. IEEE Transactions on Image Processing 6(9), 1997.
 9. S. P. Lloyd. Least Squares Quantization in PCM. IEEE Transactions on Information Theory 28(2), 1982.
 10. M. Pauly, M. Gross, L. P. Kobbelt. Efficient Simplification of Point-Sampled Surfaces. IEEE Visualization 2002.
