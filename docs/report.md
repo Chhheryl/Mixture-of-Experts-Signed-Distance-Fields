@@ -40,7 +40,7 @@ An SDF is negative inside a closed surface, positive outside, and has unit gradi
 | A2 shared conditional | A0 + one MLP shared by all experts on `(x − p_j, n_j, ‖x − p_j‖, κ_j, z_j)`, with curvature `κ_j` and a learned 16-d embedding `z_j`; width 32 | 2,913 |
 | A3 separable | `u(x)ᵀb_j` with `u = [x, 1, h_θ(x)]`, `b_j = [n_j, −n_jᵀp_j, c_j]`, `h_θ: R³ → R¹⁶` | 6,480 |
 
-Every learned variant starts equal to A0: the last layer of each correction, and A3's `c_j`, are zero-initialized, so any improvement is learned. Code: `src/moe_sdf/experts.py` (PR #4) or `person_a.py`.
+Every learned variant starts equal to A0: the last layer of each correction, and A3's `c_j`, are zero-initialized, so any improvement is learned. Code: `src/moe_sdf/experts.py` (expert banks) and `src/moe_sdf/sampling.py` (samplers and curvature); Person A's original implementation is `person_a.py`.
 
 ### 3.2 Expert sampling (Person A)
 
@@ -134,6 +134,10 @@ MAE ± std is over all 30 runs (10 meshes × 3 seeds). "Beats MLP" counts meshes
 
 *Figure 1. Thingi10K test MAE for each router with each learned expert bank. Every A1 bar is below the global MLP; no A2 or A3 bar is. Spreads are in the table above.*
 
+![Validation MAE during training for the global MLP and the three learned expert banks with the anchor kernel](figures/training_curves.png)
+
+*Figure 2. Validation MAE during training on Thingi10K (mean of 30 runs per model, from the runs' `_curves.csv` files). A1 is ahead of the global MLP at every checkpoint, not only at the end; at step 10,000 the MLP is still above where A1 was by step 2,500. A2 and A3 track the MLP closely throughout. No model has fully converged: over the last 2,500 steps the MLP's validation error fell 6.7%, A3's 6.2%, A2's 4.2% and A1's 3.4%.*
+
 - **Corrections matter most (H3).** With the anchor kernel, A3 cuts the flat-expert error from 0.0194 to 0.0082 (2.4×) and A1 cuts it to 0.0049 (4×).
 - **H1 is supported with A1.** Every A1 mixture beats the tuned global MLP on average. The best one, A1 with the anchor kernel, has 35% lower MAE, beats the MLP on all 10 meshes (per-mesh MAE ratio 0.37–0.82), and also has the best Chamfer, Hausdorff and IoU. This is not just a matter of size: A1 with the distance router has 33% fewer parameters than the MLP (22,592 vs 33,665) and still beats it on 9 of 10 meshes (ratio 0.46–1.35).
 - **A2 is the weakest learned bank.** Its best version (anchor kernel, 0.0086) ties A3 with the distance router, and with every other router it is 12–23% worse than A3 with the same router and does not beat the MLP on any mesh. A2 is also the smallest bank (2,913 parameters: one width-32 network shared by all experts), so it is probably capacity-limited; we did not test the original width 64, which Person A replaced with 32 to save CPU time. It was also the slowest to train, about twice A1's time per run. Its learning rate (1e-2) was chosen mainly by one validation mesh.
@@ -166,7 +170,7 @@ Same protocol as Thingi10K, with A0 and A3 experts only (A1/A2 were cut for time
 
 ![Reconstructions of one ShapeNet airplane by the global MLP and three mixtures](figures/airplane.png)
 
-*Figure 2. Marching-cubes reconstructions (128³) of airplane 350d12f5, seed 0, whose errors are close to the ShapeNet averages. The global MLP keeps the engines and thin wing tips; A3 with the distance router keeps the overall shape but rounds thin parts; flat A0 experts with the anchor kernel lose the fine structure; A0 with the learned softmax router fails, producing a large spurious surface (the Hausdorff ≈ 1 failure in the table). The models were retrained with `--save-meshes` and reproduce the committed seed-0 MAE and IoU exactly (`results/shapenet_subset/figure/`).*
+*Figure 3. Marching-cubes reconstructions (128³) of airplane 350d12f5, seed 0, whose errors are close to the ShapeNet averages. The global MLP keeps the engines and thin wing tips; A3 with the distance router keeps the overall shape but rounds thin parts; flat A0 experts with the anchor kernel lose the fine structure; A0 with the learned softmax router fails, producing a large spurious surface (the Hausdorff ≈ 1 failure in the table). The models were retrained with `--save-meshes` and reproduce the committed seed-0 MAE and IoU exactly (`results/shapenet_subset/figure/`).*
 
 - **The global MLP wins on airplanes.** The best mixture, A3 with the distance router, has 32% higher MAE and does not beat the MLP on any airplane (per-mesh ratio 1.05–1.54). The gap is larger than on Thingi10K (about 10%). Airplanes are mostly thin, smooth sheets, which one network represents compactly; we did not test whether A1 closes this gap.
 - **Corrections still matter most (H3).** A3 cuts the anchor kernel's error 2.2× (0.0179 → 0.0080) and the learned routers' about 10× (0.09 → 0.0085). With flat experts, every router except the anchor kernel produces Hausdorff errors around 1, i.e. spurious surface fragments far from the plane.
@@ -240,7 +244,7 @@ The cached query time is flat from K = 16 to 32,768, and the cache is faster tha
 
 ![Query time vs number of experts for dense attention, KD-tree retrieval and the anchor-kernel cache](figures/latency_vs_k.png)
 
-*Figure 3. Median time per 4,096 queries on an idle machine (`results/timing/latency_idle.csv`). Dense attention grows linearly with K, KD-tree retrieval grows slowly (it was not timed past K = 4,096), and the anchor-kernel cache stays at about 2 ms.*
+*Figure 4. Median time per 4,096 queries on an idle machine (`results/timing/latency_idle.csv`). Dense attention grows linearly with K, KD-tree retrieval grows slowly (it was not timed past K = 4,096), and the anchor-kernel cache stays at about 2 ms.*
 
 ### 6.3 Scaling with K (sphere, A0 experts)
 
@@ -270,6 +274,7 @@ The softmax router keeps improving with K and matches the global MLP (0.0058) at
 - **Unverified claims.** The Thingi10K sampling check uses one seed and one K. A3 latency was not re-measured.
 - **Cross-machine reproducibility.** Runs are deterministic on one machine (rerunning the default configuration reproduced our MAE exactly), but not across machines. Person A's rerun of the default A3 + anchor-kernel configuration on an Apple M1 with PyTorch 2.15 changed single-seed per-mesh MAE by 1–10% on nine meshes and by 33% on mesh 46579, although the 10-mesh mean barely moved (0.0081 vs 0.0083). Single-seed differences of a few percent are therefore not meaningful; every comparison in Sec. 5 is made within one machine.
 - **Protocol mismatch.** Person A's analytic ablation (Sec. 5.5) uses a different training protocol from the final comparison, so its numbers are not directly comparable with Secs. 5.1–5.3.
+- **Training budget.** All models were trained for a fixed 10,000 steps at a constant learning rate, and none had fully converged (Figure 2). The global MLP was still improving about twice as fast as A1 at the end (6.7% vs 3.4% over the last 2,500 steps), and its validation curve is the noisiest, so its final number depends partly on where training stopped. A longer run or a learning-rate decay could narrow the gap to A1. Naively extrapolating the two late-training rates, the gap would close only after roughly 30,000 more steps, and both rates are still falling, so this is a rough guide at best; we did not test it. Tuning budgets were comparable: each model's learning rate was chosen from 3 values on validation error, and the MLP was additionally tried at 3,000 steps. No model's architecture was tuned.
 - **Timing conditions.** Training-time and latency numbers from the parallel training runs were measured under heavy load. Only Sec. 6.2 timings were taken on an idle machine.
 
 ## 8. Conclusion
