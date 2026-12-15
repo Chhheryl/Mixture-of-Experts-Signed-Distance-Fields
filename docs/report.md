@@ -1,6 +1,31 @@
 # Mixture-of-Experts Signed Distance Fields
 
-Data Mining, Fall 2026 — Project 2. Person A: representation, sampling and experts. Person B: routing, aggregation and efficient inference.
+Data Mining, Fall 2026 — Project 2
+
+## Team contributions
+
+**[Full name], UNI [uni] — routing, aggregation, efficient inference, and the final experiments.**
+- Built the shared code base (`src/moe_sdf`): the data contracts (tensor shapes, coordinate normalization to [−1, 1]³, negative-inside sign convention, fixed splits), mesh loading and SDF query sampling, the global-MLP baselines, the training loop, and the evaluation code (SDF error, Eikonal error, latency, and the marching-cubes Chamfer, Hausdorff, normal-consistency and IoU metrics).
+- Designed and implemented all routers (Sec. 3.3): uniform, distance, learned softmax, distance-modulated, top-m, and KD-tree retrieval. Diagnosed and fixed the undertrained learned router.
+- Designed the efficient-inference method (Secs. 3.4, 6): showed that approximating a trained softmax after training fails, and developed the anchor-kernel router with its exact, K-independent cache, the separable-expert interface it relies on, and the load-balancing penalty that prevents collapse.
+- Integrated the expert banks into the training pipeline (including sparse evaluation of A1/A2) and moved the expert and sampler code into the package.
+- Selected the Thingi10K subset, prepared and repaired the ShapeNet airplanes, tuned the learning rates of the baseline, routers and expert banks, and ran the final comparisons: routers with flat experts, routers × A1–A3 on Thingi10K, ShapeNet, the K/R sweeps, and the idle-machine latency benchmark.
+
+**[Full name], UNI [uni] — expert representation and sampling.**
+- Designed and implemented the four expert banks (Sec. 3.1): flat tangent planes (A0), independent per-expert MLPs (A1), a shared MLP conditioned on curvature and a learned expert embedding (A2), and the separable bank (A3) whose form makes the exact linear-attention cache possible. Zero-initialized every correction so each learned bank starts equal to A0.
+- Implemented the five expert samplers (uniform, farthest-point, k-means, curvature, and curvature-weighted farthest-point, an extension of ours) and the surface-variation curvature estimate (Sec. 3.2).
+- Ran the analytic-shape studies (sphere, box, torus): the sampling study across K and the expert ablation (Secs. 5.4, 5.5), plus the coverage analysis and the early pipeline checks. Wrote the preprocessing utilities for ShapeNet and Thingi10K.
+- Ran the Thingi10K sampling check with a same-machine control and a significance test (Sec. 5.4), found the cross-machine reproducibility issue (Sec. 7), and drafted the experts and sampling text.
+
+## Code and materials
+
+All code, results and figures are in the GitHub repository: <https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields>. Everything is also included in the submitted .zip.
+
+- Package: [`src/moe_sdf/`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/tree/main/src/moe_sdf), with [experts](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/src/moe_sdf/experts.py), [samplers](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/src/moe_sdf/sampling.py), [routers and anchor kernel](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/src/moe_sdf/models.py), and [evaluation](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/src/moe_sdf/evaluation.py).
+- Main experiment script: [`scripts/train_router_comparisons.py`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/scripts/train_router_comparisons.py). Run scripts, the summary script and the figure script are in [`scripts/`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/tree/main/scripts).
+- Analytic-shape studies: [`person_a.py`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/person_a.py) and the notebook [`Part_A.ipynb`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/Part_A.ipynb), with outputs in [`runs/`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/tree/main/runs).
+- Results (CSV files with a metadata sidecar per run): [`results/`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/tree/main/results). Figures: [`docs/figures/`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/tree/main/docs/figures). Tests: [`tests/`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/tree/main/tests).
+- Data: the 10 Thingi10K meshes are in [`data/thingi10k_subset/`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/tree/main/data/thingi10k_subset), with licenses in its manifest. ShapeNet meshes are not redistributed (ShapeNet's terms of use); [`scripts/prepare_shapenet.py`](https://github.com/Chhheryl/Mixture-of-Experts-Signed-Distance-Fields/blob/main/scripts/prepare_shapenet.py) rebuilds them from ShapeNetCore v2.
 
 ## Abstract
 
@@ -31,7 +56,7 @@ An SDF is negative inside a closed surface, positive outside, and has unit gradi
 
 ## 3. Method
 
-### 3.1 Experts (Person A)
+### 3.1 Experts
 
 | Variant | Expert value `f_j(x)` | Parameters (K = 64) |
 |---|---|---|
@@ -40,13 +65,13 @@ An SDF is negative inside a closed surface, positive outside, and has unit gradi
 | A2 shared conditional | A0 + one MLP shared by all experts on `(x − p_j, n_j, ‖x − p_j‖, κ_j, z_j)`, with curvature `κ_j` and a learned 16-d embedding `z_j`; width 32 | 2,913 |
 | A3 separable | `u(x)ᵀb_j` with `u = [x, 1, h_θ(x)]`, `b_j = [n_j, −n_jᵀp_j, c_j]`, `h_θ: R³ → R¹⁶` | 6,480 |
 
-Every learned variant starts equal to A0: the last layer of each correction, and A3's `c_j`, are zero-initialized, so any improvement is learned. Code: `src/moe_sdf/experts.py` (expert banks) and `src/moe_sdf/sampling.py` (samplers and curvature); Person A's original implementation is `person_a.py`.
+Every learned variant starts equal to A0: the last layer of each correction, and A3's `c_j`, are zero-initialized, so any improvement is learned. Code: `src/moe_sdf/experts.py` (expert banks) and `src/moe_sdf/sampling.py` (samplers and curvature); the original research implementation is `person_a.py`.
 
-### 3.2 Expert sampling (Person A)
+### 3.2 Expert sampling
 
 Each sampler picks K of the L surface points: `uniform` (control), `fps` (farthest-point sampling), `kmeans` (Lloyd's k-means with centroids snapped to the nearest surface point), `curvature` (probability ½·1/L + ½·κ_i/Σκ) and `curv_fps` (FPS with distances weighted by 1 + κ/max κ, our extension). Curvature is the surface variation λ₃/(λ₁+λ₂+λ₃) of each point's 16 nearest neighbours.
 
-### 3.3 Routers (Person B)
+### 3.3 Routers
 
 | Router | Score for expert j | Parameters |
 |---|---|---|
@@ -59,7 +84,7 @@ Each sampler picks K of the L surface points: `uniform` (control), `fps` (farthe
 
 Weights are a softmax over experts (τ = 0.1), and the prediction is `Σ_j a(x, j) f_j(x)`.
 
-### 3.4 Exact K-independent attention: the anchor kernel (Person B)
+### 3.4 Exact K-independent attention: the anchor kernel
 
 Instead of approximating a trained softmax, we train a router whose kernel factorizes exactly:
 
@@ -80,7 +105,7 @@ Building the cache costs O(K·R·d) once per trained model. Each query costs O(R
 
 ## 4. Experimental protocol
 
-- **Data.** 10 watertight Thingi10K meshes (`scripts/fetch_thingi_subset.py`), and 10 ShapeNetCore v2 airplanes (synset 02691156, the only category downloaded; `scripts/prepare_shapenet.py`). None of the airplanes was watertight, so each was repaired with a generalized-winding-number inside test and marching cubes at 128³. This thickens thin parts such as wings by about one voxel (0.017), so ShapeNet results measure the fit to the repaired shape. Person A's development study also uses an analytic sphere, box and torus.
+- **Data.** 10 watertight Thingi10K meshes (`scripts/fetch_thingi_subset.py`), and 10 ShapeNetCore v2 airplanes (synset 02691156, the only category downloaded; `scripts/prepare_shapenet.py`). None of the airplanes was watertight, so each was repaired with a generalized-winding-number inside test and marching cubes at 128³. This thickens thin parts such as wings by about one voxel (0.017), so ShapeNet results measure the fit to the repaired shape. The development studies also use an analytic sphere, box and torus.
 - **Samples.** Meshes are normalized to [−1, 1]³. 2,048 surface samples per shape; queries are 70% near-surface and 30% uniform in [−1.1, 1.1]³; fixed train/validation/test splits per seed. K = 64 experts from the shared uniform sampler unless stated.
 - **Training (final protocol, every model).** Adam, 10,000 steps, batch 256, L1 SDF loss + 0.1 × Eikonal loss. Learning rates, all chosen on validation error only: global MLP 3e-3; routers 1e-2 (distance-modulated 3e-2); expert parameters A1 3e-3, A2 1e-2, A3 3e-3 (`results/tuning/`). 3 seeds per shape.
 - **Baselines.** Global MLP 3-128-128-128-1 Softplus (33,665 parameters) and a parameter-matched width-8 MLP (185 parameters).
@@ -140,7 +165,7 @@ MAE ± std is over all 30 runs (10 meshes × 3 seeds). "Beats MLP" counts meshes
 
 - **Corrections matter most (H3).** With the anchor kernel, A3 cuts the flat-expert error from 0.0194 to 0.0082 (2.4×) and A1 cuts it to 0.0049 (4×).
 - **H1 is supported with A1.** Every A1 mixture beats the tuned global MLP on average. The best one, A1 with the anchor kernel, has 35% lower MAE, beats the MLP on all 10 meshes (per-mesh MAE ratio 0.37–0.82), and also has the best Chamfer, Hausdorff and IoU. This is not just a matter of size: A1 with the distance router has 33% fewer parameters than the MLP (22,592 vs 33,665) and still beats it on 9 of 10 meshes (ratio 0.46–1.35).
-- **A2 is the weakest learned bank.** Its best version (anchor kernel, 0.0086) ties A3 with the distance router, and with every other router it is 12–23% worse than A3 with the same router and does not beat the MLP on any mesh. A2 is also the smallest bank (2,913 parameters: one width-32 network shared by all experts), so it is probably capacity-limited; we did not test the original width 64, which Person A replaced with 32 to save CPU time. It was also the slowest to train, about twice A1's time per run. Its learning rate (1e-2) was chosen mainly by one validation mesh.
+- **A2 is the weakest learned bank.** Its best version (anchor kernel, 0.0086) ties A3 with the distance router, and with every other router it is 12–23% worse than A3 with the same router and does not beat the MLP on any mesh. A2 is also the smallest bank (2,913 parameters: one width-32 network shared by all experts), so it is probably capacity-limited; we did not test the original width 64, which was reduced to 32 to save CPU time. It was also the slowest to train, about twice A1's time per run. Its learning rate (1e-2) was chosen mainly by one validation mesh.
 - **A3 does not reach the MLP.** It is about 10% worse on average and beats it on at most 3 of 10 meshes. Its advantages are size (the distance-router version has 5× fewer parameters than the MLP) and the exact constant-time cache (Sec. 6.2).
 - **The router matters less once experts are learned.** With A1 the four routers span 0.0049–0.0060, and with A3 0.0082–0.0090, whereas with flat experts the distance router was 7× worse than the anchor kernel (Sec. 5.1). The anchor kernel is still the best or tied for best with both banks, and distance modulation still beats the plain learned router.
 - **Accuracy vs query cost.** The A1 anchor-kernel model cannot use the exact cache, because A1's per-expert MLPs are not separable. Its queries therefore cost O(K) like dense attention (O(m) with sparse routing). The constant-time cache applies only to A0 and A3. That is the trade-off between our most accurate and our fastest model.
@@ -179,7 +204,7 @@ Same protocol as Thingi10K, with A0 and A3 experts only (A1/A2 were cut for time
 
 ### 5.4 Expert sampling (H2)
 
-Person A's study on the analytic shapes (A0 experts, distance router with its temperature tuned on validation, 1 seed; `runs/sampling_downstream.csv`). Near-surface MAE averaged over sphere, box and torus:
+The sampling study on the analytic shapes (A0 experts, distance router with its temperature tuned on validation, 1 seed; `runs/sampling_downstream.csv`). Near-surface MAE averaged over sphere, box and torus:
 
 | Sampler | K = 16 | K = 64 | K = 256 | Mean / max coverage distance (K = 64) |
 |---|---|---|---|---|
@@ -191,7 +216,7 @@ Person A's study on the analytic shapes (A0 experts, distance router with its te
 
 FPS and k-means beat uniform sampling at every K, by about 35% at K = 64 (H2). They spread experts out, raising the minimum gap between experts from 0.03 to 0.29. Pure curvature sampling clumps experts and is worse than uniform. Curvature-weighted FPS covers high-curvature regions best but does not beat plain FPS.
 
-**Check on Thingi10K.** Person A repeated the comparison on real meshes with a learned bank and a trained router: A3 + anchor kernel, K = 64, 10 meshes, seed 0, final protocol. Because a rerun on a second machine changes single-seed results (Sec. 7), the default placement was rerun on the same machine as a control (`results/sampling_thingi/`):
+**Check on Thingi10K.** We repeated the comparison on real meshes with a learned bank and a trained router: A3 + anchor kernel, K = 64, 10 meshes, seed 0, final protocol. Because a rerun on a second machine changes single-seed results (Sec. 7), the default placement was rerun on the same machine as a control (`results/sampling_thingi/`):
 
 | Placement (A3 + anchor kernel) | MAE ± std | Chamfer-L1 | IoU | Better than control |
 |---|---|---|---|---|
@@ -201,9 +226,9 @@ FPS and k-means beat uniform sampling at every K, by about 35% at K = 64 (H2). T
 
 FPS is within noise of uniform placement here: geometric-mean MAE ratio 0.99, Wilcoxon signed-rank p = 0.32. It is worst on the thin shell 61792 (+18%). So H2 holds for flat experts with a fixed router but is not measurable with learned corrections and a trained router, which plausibly compensate for uneven placement. Confirming this would need more seeds and a K sweep, which we did not run.
 
-### 5.5 Expert ablation on analytic shapes (Person A)
+### 5.5 Expert ablation on analytic shapes
 
-Near-surface MAE, K = 64 uniform experts, distance router, 1 seed (Person A's development protocol: 2,000 steps, batch 8,192, lr 1e-3; `runs/expert_ablation.csv`):
+Near-surface MAE, K = 64 uniform experts, distance router, 1 seed (development protocol: 2,000 steps, batch 8,192, lr 1e-3; `runs/expert_ablation.csv`):
 
 | Variant | Sphere | Box | Torus |
 |---|---|---|---|
@@ -213,7 +238,7 @@ Near-surface MAE, K = 64 uniform experts, distance router, 1 seed (Person A's de
 | A2 | **0.0028** | 0.0035 | 0.0021 |
 | A3 | 0.0120 | 0.0021 | 0.0026 |
 
-On these simple shapes A1 and A2 beat the global MLP on two of three shapes. Person A also found that A0's error grows 10–20× from the best- to the worst-covered fifth of queries, and that the learned corrections flatten this curve. Sec. 5.2 confirms this for A1 on real meshes but not for A2.
+On these simple shapes A1 and A2 beat the global MLP on two of three shapes. We also found that A0's error grows 10–20× from the best- to the worst-covered fifth of queries, and that the learned corrections flatten this curve. Sec. 5.2 confirms this for A1 on real meshes but not for A2.
 
 ## 6. Efficiency (H6)
 
@@ -272,8 +297,8 @@ The softmax router keeps improving with K and matches the global MLP (0.0058) at
   - Each model is trained per shape; there is no cross-shape generalization.
 - **Studies not run.** No sparse-routing sweep over m (only m = 16) and no anchor-count or basis-size sweep with learned experts.
 - **Unverified claims.** The Thingi10K sampling check uses one seed and one K. A3 latency was not re-measured.
-- **Cross-machine reproducibility.** Runs are deterministic on one machine (rerunning the default configuration reproduced our MAE exactly), but not across machines. Person A's rerun of the default A3 + anchor-kernel configuration on an Apple M1 with PyTorch 2.15 changed single-seed per-mesh MAE by 1–10% on nine meshes and by 33% on mesh 46579, although the 10-mesh mean barely moved (0.0081 vs 0.0083). Single-seed differences of a few percent are therefore not meaningful; every comparison in Sec. 5 is made within one machine.
-- **Protocol mismatch.** Person A's analytic ablation (Sec. 5.5) uses a different training protocol from the final comparison, so its numbers are not directly comparable with Secs. 5.1–5.3.
+- **Cross-machine reproducibility.** Runs are deterministic on one machine (rerunning the default configuration reproduced our MAE exactly), but not across machines. Rerunning the default A3 + anchor-kernel configuration on a second machine (Apple M1, PyTorch 2.15) changed single-seed per-mesh MAE by 1–10% on nine meshes and by 33% on mesh 46579, although the 10-mesh mean barely moved (0.0081 vs 0.0083). Single-seed differences of a few percent are therefore not meaningful; every comparison in Sec. 5 is made within one machine.
+- **Protocol mismatch.** The analytic ablation (Sec. 5.5) uses a different training protocol from the final comparison, so its numbers are not directly comparable with Secs. 5.1–5.3.
 - **Training budget.** All models were trained for a fixed 10,000 steps at a constant learning rate, and none had fully converged (Figure 2). The global MLP was still improving about twice as fast as A1 at the end (6.7% vs 3.4% over the last 2,500 steps), and its validation curve is the noisiest, so its final number depends partly on where training stopped. A longer run or a learning-rate decay could narrow the gap to A1. Naively extrapolating the two late-training rates, the gap would close only after roughly 30,000 more steps, and both rates are still falling, so this is a rough guide at best; we did not test it. Tuning budgets were comparable: each model's learning rate was chosen from 3 values on validation error, and the MLP was additionally tried at 3,000 steps. No model's architecture was tuned.
 - **Timing conditions.** Training-time and latency numbers from the parallel training runs were measured under heavy load. Only Sec. 6.2 timings were taken on an idle machine.
 

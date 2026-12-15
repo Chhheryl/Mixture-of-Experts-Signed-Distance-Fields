@@ -154,7 +154,7 @@ Without regularization, the anchor kernel occasionally collapses onto a single e
 
 ## Anchor-kernel variants
 
-`train_router_comparisons.py` also offers `--anchor-init {surface, experts, fps}`, `--anchors-per-expert` (R = ratio · K) and the method `anchor_kernel_distill`, which first trains the exact softmax router and then adds `--distill-weight · KL(teacher || student)`. On the sphere, distillation lowers anchor-kernel MAE from 0.026 to 0.0095 at K = 512, but on Thingi it raises it from 0.018 to 0.06–0.07 because the softmax teacher is worse there. Farthest-point anchors and R = 2K are within noise. The defaults are unchanged; see `docs/report_router_section.md`, Sec. 7.
+`train_router_comparisons.py` also offers `--anchor-init {surface, experts, fps}`, `--anchors-per-expert` (R = ratio · K) and the method `anchor_kernel_distill`, which first trains the exact softmax router and then adds `--distill-weight · KL(teacher || student)`. On the sphere, distillation lowers anchor-kernel MAE from 0.026 to 0.0095 at K = 512, but on Thingi it raises it from 0.018 to 0.06–0.07 because the softmax teacher is worse there. Farthest-point anchors and R = 2K are within noise. The defaults are unchanged; see `docs/report.md`, Sec. 6.3.
 
 ## Surface metrics
 
