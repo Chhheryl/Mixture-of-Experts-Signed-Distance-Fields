@@ -1,0 +1,82 @@
+/* Print styles for docs/report.pdf (see scripts/build_report_pdf.sh). */
+@page {
+  size: Letter;
+  margin: 0.8in 0.85in;
+  @bottom-center { content: counter(page); }
+}
+
+html { font-size: 10.5pt; }
+body {
+  font-family: "Charter", "Georgia", "Times New Roman", serif;
+  line-height: 1.42;
+  color: #191919;
+  max-width: none;
+  margin: 0;
+}
+
+h1 { font-size: 1.9em; margin: 0 0 0.15em; line-height: 1.2; }
+h2 {
+  font-size: 1.35em;
+  margin: 1.4em 0 0.45em;
+  padding-bottom: 0.15em;
+  border-bottom: 1px solid #d0d0d0;
+  break-after: avoid;
+}
+h3 { font-size: 1.12em; margin: 1.1em 0 0.35em; break-after: avoid; }
+h1 + p { color: #555; margin-top: 0; }
+
+p, li { orphans: 3; widows: 3; }
+ul, ol { padding-left: 1.4em; margin: 0.35em 0 0.7em; }
+li { margin: 0.18em 0; }
+li > ul { margin: 0.15em 0; }
+
+a { color: #1b64be; text-decoration: none; }
+
+code {
+  font-family: "SF Mono", "Menlo", "Consolas", monospace;
+  font-size: 0.86em;
+  background: #f3f3f3;
+  padding: 0.05em 0.25em;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+}
+pre {
+  background: #f6f6f6;
+  border: 1px solid #e4e4e4;
+  border-radius: 4px;
+  padding: 0.6em 0.8em;
+  font-size: 0.9em;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  break-inside: avoid;
+}
+pre code { background: none; padding: 0; font-size: 1em; }
+
+table {
+  border-collapse: collapse;
+  margin: 0.6em 0 0.8em;
+  font-size: 0.88em;
+  width: auto;
+}
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th, td {
+  border-bottom: 1px solid #dcdcdc;
+  padding: 0.25em 0.6em;
+  text-align: left;
+  vertical-align: top;
+}
+th { border-bottom: 1.5px solid #8c8c8c; font-weight: 600; }
+tbody tr:last-child td { border-bottom: 1.5px solid #8c8c8c; }
+
+img {
+  display: block;
+  max-width: 100%;
+  max-height: 3.6in;
+  margin: 0.8em auto 0.3em;
+  break-inside: avoid;
+}
+p:has(> img) { break-inside: avoid; break-after: avoid; margin: 0; }
+p:has(> img) + p { margin-top: 0.2em; font-size: 0.92em; color: #333; }
+
+hr { border: none; border-top: 1px solid #d0d0d0; margin: 1.2em 0; }

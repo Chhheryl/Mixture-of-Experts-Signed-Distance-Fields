@@ -136,8 +136,6 @@ Learned routing beats distance weighting (H4): the learned router 0.086 vs 0.134
 
 ### 5.2 Routers × learned experts (Thingi10K, 10 meshes × 3 seeds)
 
-| Experts | Router | Params | MAE ± std | Chamfer-L1 | Hausdorff | IoU |
-|---|---|---|---|---|---|---|
 | Experts | Router | Params | MAE ± std | Beats MLP (meshes) | Chamfer-L1 | Hausdorff | IoU |
 |---|---|---|---|---|---|---|---|
 | A1 | **Anchor kernel** | 57,408 | **0.0049 ± 0.0029** | **10 / 10** | **0.0114** | **0.073** | **0.788** |
