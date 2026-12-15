@@ -4,6 +4,8 @@ Data Mining, Fall 2026 — Project 2
 
 ## Team contributions
 
+The work followed the two workstreams of our research plan. Ian Dickinson owned geometry, expert banks and expert sampling (hypotheses H1–H3). Cheryl Yan owned routing, aggregation and efficient inference (H4–H6), together with the shared training and evaluation code and the final experiments. We both wrote and reviewed the report.
+
 **Cheryl Yan, UNI sy3199 — routing, aggregation, efficient inference, and the final experiments.**
 - Built the shared code base (`src/moe_sdf`): the data contracts (tensor shapes, coordinate normalization to [−1, 1]³, negative-inside sign convention, fixed splits), mesh loading and SDF query sampling, the global-MLP baselines, the training loop, and the evaluation code (SDF error, Eikonal error, latency, and the marching-cubes Chamfer, Hausdorff, normal-consistency and IoU metrics).
 - Designed and implemented all routers (Sec. 3.3): uniform, distance, learned softmax, distance-modulated, top-m, and KD-tree retrieval. Diagnosed and fixed the undertrained learned router.
@@ -18,6 +20,7 @@ Data Mining, Fall 2026 — Project 2
 - Tested whether the sampling result carries over to real meshes: compared farthest-point with the default placement on all 10 Thingi10K meshes (A3 experts, anchor-kernel router), against a control run on the same machine, with a Wilcoxon signed-rank test (Sec. 5.4).
 - In the process, found that results are not exactly reproducible across machines, which sets how small a difference our single-seed comparisons can resolve (Sec. 7).
 - Drafted the text on expert banks and sampling.
+- Reviewed the final report against the handout and corrected it. Fixed the description of the learned router (Sec. 3.3) and limited the routing claims (H4, H5) to the settings where they hold. Tuned the distance router's temperature on validation, with flat and with A3 experts (Sec. 5.1), and timed the A3 cache (Sec. 6.2). Added the hypothesis verdicts (Sec. 7) and the references.
 
 ## Code and materials
 
@@ -135,7 +138,16 @@ Building the cache costs O(K·R·d) once per trained model. Each query costs O(R
 
 \*No surface was found in 17 of 30 uniform runs; surface metrics average the other 13. Source: `results/thingi10k_subset/final_10k.csv`.
 
-†The distance router's temperature was fixed at τ = 0.1 in every run of Secs. 5.1–5.3. Because it has no trainable parameters, we later chose τ on validation MAE from {0.3, 0.1, 0.03, 0.01, 0.003, 0.001} (30 runs each, no surface metrics; `results/tuning/distance_temperature/`). Validation and test error are both nearly flat for τ ≤ 0.01.
+†The distance router's temperature was fixed at τ = 0.1 in every run of Secs. 5.1–5.3. Because it has no trainable parameters, we later chose τ on validation MAE from {0.3, 0.1, 0.03, 0.01, 0.003, 0.001} (30 runs each, no surface metrics; `results/tuning/distance_temperature/`). Validation and test error are both nearly flat for τ ≤ 0.01. With learned experts the best temperature is different: for A3 + distance router, validation selects τ = 0.1 from {1, 0.3, 0.1, 0.03, 0.01, 0.003} (180 runs, `results/tuning/distance_temperature_a3/`; test MAE 0.0087 at τ = 0.1, 0.0102 at 0.01 and 0.0154 at 0.003). Flat experts need sharp, nearest-expert routing, while learned corrections work better with smoother blending. The distance rows of Secs. 5.2–5.3 therefore already use the tuned value for A3; A1 and A2 were not swept separately.
+
+| Distance-router τ | 1 | 0.3 | 0.1 | 0.03 | 0.01 | 0.003 | 0.001 |
+|------------------------|------|------|------|------|------|------|------|
+| A0 (flat), validation MAE | — | 0.184 | 0.132 | 0.098 | 0.091 | **0.091** | 0.091 |
+| A0 (flat), test MAE | — | 0.186 | 0.134 | 0.101 | 0.093 | **0.093** | 0.094 |
+| A3, validation MAE | 0.0096 | 0.0089 | **0.0086** | 0.0089 | 0.0101 | 0.0152 | — |
+| A3, test MAE | 0.0097 | 0.0090 | **0.0087** | 0.0091 | 0.0102 | 0.0154 | — |
+
+*Distance router on Thingi10K, 10 meshes × 3 seeds per cell, final protocol. Bold: the value chosen on validation MAE. A3 runs were trained (expert lr 3e-3); A0 has no parameters to train.*
 
 With flat experts, learned routing beats distance weighting (H4), but by less than the untuned baseline suggests: the learned router has MAE 0.086 vs 0.093 for the tuned distance router (8% lower, better on 6 of 10 meshes), not 0.134. Distance modulation adds a further 28% (0.062, H5) and beats the tuned distance router on 8 of 10 meshes. The anchor kernel is the best router by far. With flat experts, though, every mixture loses to the global MLP, by 1.4–5.3× per mesh.
 
@@ -173,7 +185,7 @@ MAE ± std is over all 30 runs (10 meshes × 3 seeds). "Beats MLP" counts meshes
 - **A2 is the weakest learned bank.** Its best version (anchor kernel, 0.0086) ties A3 with the distance router, and with every other router it is 12–23% worse than A3 with the same router and does not beat the MLP on any mesh. A2 is also the smallest bank (2,913 parameters: one width-32 network shared by all experts), so it is probably capacity-limited; we did not test the original width 64, which was reduced to 32 to save CPU time. It was also the slowest to train, about twice A1's time per run. Its learning rate (1e-2) was chosen mainly by one validation mesh.
 - **A3 does not reach the MLP.** It is about 10% worse on average and beats it on at most 3 of 10 meshes. Its advantages are size (the distance-router version has 5× fewer parameters than the MLP) and the exact constant-time cache (Sec. 6.2).
 - **The router matters less once experts are learned.** With A1 the four routers span 0.0049–0.0060, and with A3 0.0082–0.0090, whereas with flat experts the distance router was 7× worse than the anchor kernel (Sec. 5.1). The anchor kernel is still the best or tied for best with both banks.
-- **With learned experts, plain distance weighting beats the learned router (H4 reverses).** The parameter-free distance router, even at the untuned τ = 0.1, has lower MAE than the learned router with every bank: A1 0.0054 vs 0.0060, A2 0.0099 vs 0.0101, A3 0.0086 vs 0.0090 (and on ShapeNet, Sec. 5.3). Distance modulation helps over plain distance weighting only with A3 (0.0082 vs 0.0086); with A1 it ties and with A2 it is slightly worse. So the learned-routing gains of Sec. 5.1 hold only for flat experts.
+- **With learned experts, plain distance weighting beats the learned router (H4 reverses).** The parameter-free distance router at τ = 0.1 (the temperature validation selects for A3, Sec. 5.1) has lower MAE than the learned router with every bank: A1 0.0054 vs 0.0060, A2 0.0099 vs 0.0101, A3 0.0086 vs 0.0090 (and on ShapeNet, Sec. 5.3). Distance modulation helps over plain distance weighting only with A3 (0.0082 vs 0.0086); with A1 it ties and with A2 it is slightly worse. So the learned-routing gains of Sec. 5.1 hold only for flat experts.
 - **Accuracy vs query cost.** The A1 anchor-kernel model cannot use the exact cache, because A1's per-expert MLPs are not separable. Its queries therefore cost O(K) like dense attention (O(m) with sparse routing). The constant-time cache applies only to A0 and A3. That is the trade-off between our most accurate and our fastest model.
 
 ### 5.3 ShapeNet airplanes (10 meshes × 3 seeds)
@@ -316,7 +328,7 @@ The softmax router keeps improving with K and matches the global MLP (0.0058) at
   - There are 3 seeds rather than 5.
   - Each model is trained per shape; there is no cross-shape generalization.
 - **Studies not run.** No sparse-routing sweep over m (only m = 16) and no anchor-count or basis-size sweep with learned experts.
-- **Router baselines.** The distance router used an untuned τ = 0.1 in all of Secs. 5.1–5.3; we tuned it afterwards only with flat experts (Sec. 5.1). With learned experts the untuned distance router already beats the learned router, so tuning it could only strengthen that result. The learned router uses linear query and key maps (Sec. 3.3), so H4 and H5 are tested for that router only; a deeper query network might change them. The anchor kernel has far more router parameters (34,816 vs 256), so its advantage mixes kernel design with capacity.
+- **Router baselines.** The distance router used τ = 0.1 in all of Secs. 5.1–5.3. We tuned τ on validation afterwards for flat experts (τ = 0.003, which narrows the learned router's lead) and for A3 (τ = 0.1, unchanged), but not for A1 or A2 (Sec. 5.1). The learned router uses linear query and key maps (Sec. 3.3), so H4 and H5 are tested for that router only; a deeper query network might change them. The anchor kernel has far more router parameters (34,816 vs 256), so its advantage mixes kernel design with capacity.
 - **Unverified claims.** The Thingi10K sampling check uses one seed and one K. A3 latency was not re-measured.
 - **Cross-machine reproducibility.** Runs are deterministic on one machine (rerunning the default configuration reproduced our MAE exactly), but not across machines. Rerunning the default A3 + anchor-kernel configuration on a second machine (Apple M1, PyTorch 2.15) changed single-seed per-mesh MAE by 1–10% on nine meshes and by 33% on mesh 46579, although the 10-mesh mean barely moved (0.0081 vs 0.0083). Single-seed differences of a few percent are therefore not meaningful; every comparison in Sec. 5 is made within one machine.
 - **Protocol mismatch.** The analytic ablation (Sec. 5.5) uses a different training protocol from the final comparison, so its numbers are not directly comparable with Secs. 5.1–5.3.

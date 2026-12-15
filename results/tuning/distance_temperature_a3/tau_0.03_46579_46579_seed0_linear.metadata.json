@@ -1,0 +1,79 @@
+{
+  "device": "cpu",
+  "git_commit": "f1cd0058db5285ecdcf8672e513f9437a07aafbc",
+  "git_worktree_dirty": true,
+  "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O",
+  "python": "3.13.5 | packaged by Anaconda, Inc. | (main, Jun 12 2025, 11:23:37) [Clang 14.0.6 ]",
+  "settings": {
+    "a2_hidden": 32,
+    "anchor_count": 256,
+    "anchor_init": "surface",
+    "anchor_locality": 50.0,
+    "anchors_per_expert": 0.0,
+    "balance_methods": [
+      "anchor_kernel",
+      "anchor_kernel_distill"
+    ],
+    "balance_weight": 0.1,
+    "batch_size": 256,
+    "cell_size": 0.15,
+    "curvature_neighbors": 16,
+    "curves_output": "results/tuning/distance_temperature_a3/tau_0.03_46579_46579_seed0_curves.csv",
+    "device": "cpu",
+    "distill_weight": 1.0,
+    "eikonal_weight": 0.1,
+    "eval_interval": 100,
+    "experiment_name": "a3_distance_tau_0.03",
+    "expert_count": 64,
+    "expert_learning_rate": 0.003,
+    "expert_sampler": "reference",
+    "experts": [
+      "a3"
+    ],
+    "feature_dim": 32,
+    "learning_rate": 0.003,
+    "linear_output": "results/tuning/distance_temperature_a3/tau_0.03_46579_46579_seed0_linear.csv",
+    "mesh": [
+      "data/thingi10k_subset/meshes/46579_46579.stl"
+    ],
+    "method_learning_rates": {
+      "distance_modulated": 0.03
+    },
+    "methods": [
+      "distance"
+    ],
+    "modulation_strength": 1.0,
+    "output": "results/tuning/distance_temperature_a3/tau_0.03_46579_46579_seed0.csv",
+    "router_learning_rate": 0.01,
+    "save_meshes": null,
+    "seed": 0,
+    "seeds": [
+      0
+    ],
+    "shape_extent": 1.1,
+    "shape_iou_samples": 100000,
+    "shape_metrics": true,
+    "shape_resolution": 128,
+    "shape_surface_samples": 30000,
+    "small_mlp_hidden": 8,
+    "steps": 10000,
+    "surface_count": 2048,
+    "temperature": 0.03,
+    "test_count": 1024,
+    "timing_repeats": 5,
+    "timing_warmup": 5,
+    "top_m": 16,
+    "train_count": 4096,
+    "validation_count": 1024
+  },
+  "source_hashes_sha256": {
+    "pyproject.toml": "989875e1b631cbd952adba379b56b7e1fb756eb8661f1d3cfd2a89df431c704c",
+    "scripts/train_router_comparisons.py": "b790a061f12203887ee3a98181a3a152f1f186837cfd0423105b10e510203290",
+    "src/moe_sdf/data.py": "90e9d8ef66654151d8777759078e53969bc5551dc78ffa14f9559ac60ad50445",
+    "src/moe_sdf/evaluation.py": "04129ed2e96577fe92163e8ade671f3fe7daa0221a63a016017b2b7e19cc8adb",
+    "src/moe_sdf/experts.py": "2f77c07cdd13c5b708575bfef8d217b193310b3a58eadaa7c5f92348a31b4ac9",
+    "src/moe_sdf/models.py": "0422d41deb68f80beca55eb18bcb5a8bd87ff0affb7f7cb4d60b9a43f817c7bf",
+    "src/moe_sdf/sampling.py": "651726856fc44ea318b88cfab44b42cbd89fcf68558c0d6b3ecc8b6b215fd4cf"
+  },
+  "torch": "2.15.0"
+}
