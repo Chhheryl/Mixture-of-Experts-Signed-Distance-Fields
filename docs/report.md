@@ -4,7 +4,7 @@ Data Mining, Fall 2026 — Project 2
 
 ## Team contributions
 
-**[Full name], UNI [uni] — routing, aggregation, efficient inference, and the final experiments.**
+**Cheryl Yan, UNI sy3199 — routing, aggregation, efficient inference, and the final experiments.**
 - Built the shared code base (`src/moe_sdf`): the data contracts (tensor shapes, coordinate normalization to [−1, 1]³, negative-inside sign convention, fixed splits), mesh loading and SDF query sampling, the global-MLP baselines, the training loop, and the evaluation code (SDF error, Eikonal error, latency, and the marching-cubes Chamfer, Hausdorff, normal-consistency and IoU metrics).
 - Designed and implemented all routers (Sec. 3.3): uniform, distance, learned softmax, distance-modulated, top-m, and KD-tree retrieval. Diagnosed and fixed the undertrained learned router.
 - Designed the efficient-inference method (Secs. 3.4, 6): showed that approximating a trained softmax after training fails, and developed the anchor-kernel router with its exact, K-independent cache, the separable-expert interface it relies on, and the load-balancing penalty that prevents collapse.
