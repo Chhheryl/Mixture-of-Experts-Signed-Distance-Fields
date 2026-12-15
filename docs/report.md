@@ -10,7 +10,6 @@ Data Mining, Fall 2026 — Project 2
 - Designed the efficient-inference method (Secs. 3.4, 6): showed that approximating a trained softmax after training fails, and developed the anchor-kernel router with its exact, K-independent cache, the separable-expert interface it relies on, and the load-balancing penalty that prevents collapse.
 - Integrated the expert banks into the training pipeline (including sparse evaluation of A1/A2) and moved the expert and sampler code into the package.
 - Selected the Thingi10K subset, prepared and repaired the ShapeNet airplanes, tuned the learning rates of the baseline, routers and expert banks, and ran the final comparisons: routers with flat experts, routers × A1–A3 on Thingi10K, ShapeNet, the K/R sweeps, and the idle-machine latency benchmark.
-- Wrote this report and made the figures.
 
 **[Full name], UNI [uni] — expert representation and sampling.**
 - Designed and implemented the four expert banks (Sec. 3.1): flat tangent planes (A0), independent per-expert MLPs (A1), a shared MLP conditioned on curvature and a learned expert embedding (A2), and the separable bank (A3) whose form makes the exact linear-attention cache possible. Zero-initialized every correction so each learned bank starts equal to A0.
