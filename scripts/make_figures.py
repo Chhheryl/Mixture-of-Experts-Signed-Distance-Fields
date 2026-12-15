@@ -1,8 +1,9 @@
 """Make the report figures from committed results.
 
 Figure 1: Thingi10K MAE by router and expert bank (experts_10k/summary.csv).
-Figure 2: reconstructed ShapeNet airplane (results/shapenet_subset/figure/meshes).
-Figure 3: query latency vs K (results/timing/latency_idle.csv).
+Figure 2: Thingi10K validation MAE during training (final_10k and experts_10k curves).
+Figure 3: reconstructed ShapeNet airplane (results/shapenet_subset/figure/meshes).
+Figure 4: query latency vs K (results/timing/latency_idle.csv).
 
 Usage: python scripts/make_figures.py [--output docs/figures]
 """
@@ -118,6 +119,47 @@ def error_by_router(summary: Path, output: Path) -> None:
     plt.close(fig)
 
 
+def training_curves(baseline_curves: Path, experts_dir: Path, output: Path) -> None:
+    from collections import defaultdict
+
+    sums: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+    for row in read_csv(baseline_curves):
+        if row["method"] == "global_mlp":
+            sums["mlp"][int(row["step"])].append(float(row["validation_mae"]))
+    for path in sorted(experts_dir.glob("a?_*_curves.csv")):
+        for row in read_csv(path):
+            if row["method"] == "anchor_kernel":
+                sums[row["experts"]][int(row["step"])].append(float(row["validation_mae"]))
+
+    def curve(key):
+        steps = sorted(step for step in sums[key] if step >= 500)
+        return steps, [float(np.mean(sums[key][step])) for step in steps], len(sums[key][steps[-1]])
+
+    fig, ax = plt.subplots(figsize=(5.6, 3.4))
+    for key, label, color in (("a1", "A1 + anchor kernel", SERIES[0]),
+                              ("a2", "A2 + anchor kernel", SERIES[1]),
+                              ("a3", "A3 + anchor kernel", SERIES[2])):
+        steps, values, runs = curve(key)
+        ax.plot(steps, values, color=color, linewidth=1.6, label=f"{label} ({runs} runs)")
+    steps, values, runs = curve("mlp")
+    ax.plot(steps, values, color=TEXT_2, linewidth=1.6, linestyle=(0, (4, 2)),
+            label=f"Global MLP ({runs} runs)")
+    ax.set_yscale("log")
+    ax.set_yticks([0.005, 0.0075, 0.01, 0.015, 0.02])
+    ax.set_yticklabels(["0.005", "0.0075", "0.010", "0.015", "0.020"])
+    ax.minorticks_off()
+    ax.set_xlim(500, 10_000)
+    ax.set_xticks([500, 2500, 5000, 7500, 10_000])
+    ax.set_xticklabels(["500", "2,500", "5,000", "7,500", "10,000"])
+    ax.set_xlabel("Training step")
+    ax.set_ylabel("Validation MAE (mean over runs)")
+    ax.legend(frameon=False, fontsize=8, loc="upper right")
+    ax.set_title("Thingi10K validation error during training (lower is better)",
+                 loc="left", fontsize=9.5, color=TEXT)
+    fig.savefig(output)
+    plt.close(fig)
+
+
 def _render(ax, mesh, title: str, view=(22, -58)) -> None:
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
@@ -179,6 +221,9 @@ def main() -> None:
     latency_vs_k(Path("results/timing/latency_idle.csv"), args.output / "latency_vs_k.png")
     error_by_router(Path("results/thingi10k_subset/experts_10k/summary.csv"),
                     args.output / "error_by_router.png")
+    training_curves(Path("results/thingi10k_subset/final_10k_curves.csv"),
+                    Path("results/thingi10k_subset/experts_10k"),
+                    args.output / "training_curves.png")
     figure_dir = Path("results/shapenet_subset/figure")
     reference = Path("data/shapenet_subset/meshes/02691156_350d12f5290908c7f446f92b52bbd82a.obj")
     if (figure_dir / "meshes").exists():
